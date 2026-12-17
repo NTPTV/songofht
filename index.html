@@ -16,6 +16,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <!-- Chống chặn Hotlink cho toàn bộ ảnh CDN Facebook & bên thứ 3 -->
   <meta name="referrer" content="no-referrer" />
+
+  <!-- Tự động phát hiện chế độ PWA Standalone trên iOS / Android để khóa chuẩn Safe Area / Tai thỏ -->
+  <script>
+    (function() {
+      try {
+        var isIosStandalone = ('standalone' in window.navigator) && (window.navigator.standalone === true);
+        var isMediaStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+        if (isIosStandalone || isMediaStandalone) {
+          document.documentElement.classList.add('pwa-standalone');
+        }
+      } catch (e) {}
+    })();
+  </script>
   
   <!-- =================================================================== -->
   <!-- [TIÊU ĐỀ TRANG & THẺ META SEO]                                      -->
@@ -30,12 +43,12 @@
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
 
-  <!-- Bộ xử lý ảnh CDN Facebook & bên thứ 3 chống 403 Forbidden qua Image Proxy & Referrer-Policy -->
+  <!-- Bộ xử lý ảnh CDN Facebook & bên thứ 3 chống 403 Forbidden qua Image Proxy & Base64 vĩnh viễn -->
   <script>
     function handleImgLoadError(img, fallbackSrc) {
       if (!img) return;
       const currentSrc = (img.src || img.getAttribute('src') || '').trim();
-      const defaultFallback = fallbackSrc || 'assets/logo-song-of-ht.jpg';
+      const defaultFallback = fallbackSrc || 'assets/banner-song-of-ht.jpg';
 
       // 1. Nếu là link Facebook CDN (fbcdn.net, facebook.com, fbsbx.com) và chưa từng thử qua proxy:
       if (
@@ -44,12 +57,13 @@
       ) {
         img.dataset.proxyTried = '1';
         img.referrerPolicy = 'no-referrer';
-        // Sử dụng proxy hình ảnh Cloudflare / Weserv miễn phí, xóa bỏ referer và phục vụ ảnh 100%
-        img.src = 'https://images.weserv.nl/?url=' + encodeURIComponent(currentSrc);
+        // Sử dụng proxy wsrv.nl hỗ trợ SSL & CORS mở rộng
+        const clean = currentSrc.replace(/^https?:\/\//i, '');
+        img.src = 'https://wsrv.nl/?url=' + encodeURIComponent(clean);
         return;
       }
 
-      // 2. Đã thử proxy hoặc link không hợp lệ -> fallback về ảnh mặc định an toàn
+      // 2. Đã thử proxy hoặc link không hợp lệ / token Facebook đã hết hạn -> fallback về ảnh mặc định an toàn
       img.onerror = null;
       img.src = defaultFallback;
     }
@@ -60,6 +74,49 @@
       return url.trim();
     }
     window.normalizeMediaImageUrl = normalizeMediaImageUrl;
+
+    // Chuyển đổi thông minh link ảnh bên ngoài (đặc biệt là link Facebook khi còn tươi) sang chuỗi Base64
+    // giúp ảnh tồn tại vĩnh viễn trong CSDL, không bao giờ bị Facebook xóa link sau 24h
+    async function convertUrlToBase64(url, maxWidth = 900, maxHeight = 900) {
+      if (!url || typeof url !== 'string') return url;
+      const trimmed = url.trim();
+      if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('assets/')) {
+        return trimmed;
+      }
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'Anonymous';
+        let fetchUrl = trimmed;
+        if (trimmed.includes('fbcdn.net') || trimmed.includes('facebook.com') || trimmed.includes('fbsbx.com')) {
+          const clean = trimmed.replace(/^https?:\/\//i, '');
+          fetchUrl = 'https://wsrv.nl/?url=' + encodeURIComponent(clean);
+        }
+        img.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            let w = img.width;
+            let h = img.height;
+            if (w > maxWidth || h > maxHeight) {
+              const ratio = Math.min(maxWidth / w, maxHeight / h);
+              w = Math.round(w * ratio);
+              h = Math.round(h * ratio);
+            }
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            resolve(dataUrl);
+          } catch (e) {
+            resolve(trimmed);
+          }
+        };
+        img.onerror = () => resolve(trimmed);
+        img.src = fetchUrl;
+        setTimeout(() => resolve(trimmed), 3500);
+      });
+    }
+    window.convertUrlToBase64 = convertUrlToBase64;
   </script>
 
   <!-- Typography: Plus Jakarta Sans (Nội dung) & Outfit (Tiêu đề sắc nét) -->
@@ -153,12 +210,35 @@
       min-height: 100vh;
     }
 
-    /* Đệm an toàn chuẩn PWA cho Header: Tránh bị tai thỏ / Dynamic Island che mất Logo & Nút bấm */
+    /* Đệm an toàn tiêu chuẩn cho Header trên trình duyệt di động */
     header, #mainHeader {
-      padding-top: env(safe-area-inset-top, 0px) !important;
+      padding-top: env(safe-area-inset-top, 0px);
       padding-left: env(safe-area-inset-left, 0px);
       padding-right: env(safe-area-inset-right, 0px);
       background-color: #0b132b !important;
+    }
+
+    /* ĐẶC BIỆT DÀNH CHO PWA STANDALONE (ỨNG DỤNG MÀN HÌNH CHÍNH IPHONE / ANDROID):
+       Bắt buộc đẩy Header xuống tối thiểu 44px (tai thỏ iPhone) hoặc 54px (Dynamic Island)
+       Khắc phục triệt để lỗi WebKit trả về env(safe-area-inset-top) = 0px khiến tai thỏ đè lên logo */
+    @media all and (display-mode: standalone) {
+      header, #mainHeader {
+        padding-top: max(44px, env(safe-area-inset-top, 44px)) !important;
+        background-color: #0b132b !important;
+      }
+      html {
+        scroll-padding-top: calc(5.5rem + max(44px, env(safe-area-inset-top, 44px))) !important;
+      }
+    }
+
+    .pwa-standalone header,
+    .pwa-standalone #mainHeader {
+      padding-top: max(44px, env(safe-area-inset-top, 44px)) !important;
+      background-color: #0b132b !important;
+    }
+
+    .pwa-standalone html {
+      scroll-padding-top: calc(5.5rem + max(44px, env(safe-area-inset-top, 44px))) !important;
     }
 
     /* Đệm an toàn cho thanh phát nhạc nổi phía dưới */
@@ -1733,7 +1813,7 @@
     }
     
     /* Performance: Reduce paint for scrolling */
-    #viralMediaGrid, #graffitiWallGrid, #leaderboardEntriesList {
+    #viralMediaGrid, #graffitiWallGrid {
       contain: layout style paint;
     }
   </style>
@@ -1852,7 +1932,7 @@
     <!-- =================================================================== -->
     <!-- 1. NAVBAR CHÍNH: TỐI ƯU RESPONSIVE & MỞ RỘNG TOÀN DIỆN               -->
     <!-- =================================================================== -->
-    <header id="mainHeader" class="sticky top-0 z-50 bg-[#0b132b]/95 backdrop-blur-xl border-b border-sky-500/20" style="padding-top: env(safe-area-inset-top, 0px); padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px);">
+    <header id="mainHeader" class="sticky top-0 z-50 bg-[#0b132b] backdrop-blur-xl border-b border-sky-500/20 transition-all duration-200">
       <div class="w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-10 xl:px-16 flex items-center justify-between lg:grid lg:grid-cols-[max-content_1fr_max-content] h-14 sm:h-16 lg:h-20 gap-3 sm:gap-4 lg:gap-6">
           
         <!-- Cột 1: Logo & Tên CLB (Bảo đảm không bị bóp méo, luôn 1 dòng chuẩn chỉ) -->
@@ -1891,7 +1971,7 @@
               <a href="#departments" id="navItemDepartments" data-editable-id="nav_dd_departments" class="block px-3 py-2 rounded-xl text-xs font-semibold text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition-colors">🏢 3 Ban Chuyên Môn</a>
               <a href="#humans" id="navItemHumans" data-editable-id="nav_dd_humans" class="block px-3 py-2 rounded-xl text-xs font-semibold text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition-colors">👥 Humans of Sóng</a>
               <a href="#graffiti" id="navItemGraffiti" data-editable-id="nav_dd_graffiti" class="block px-3 py-2 rounded-xl text-xs font-semibold text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition-colors">✍️ Tường Ký Tên Lưu Bút</a>
-              <a href="#community" id="navItemCommunity" data-editable-id="nav_dd_community" class="block px-3 py-2 rounded-xl text-xs font-semibold text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition-colors">🏆 Fan Cứng & Góp Ý</a>
+              <a href="#community" id="navItemCommunity" data-editable-id="nav_dd_community" class="block px-3 py-2 rounded-xl text-xs font-semibold text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition-colors">💌 Hòm Thư Góp Ý</a>
               <div class="border-t border-white/15 my-1"></div>
               <a href="#footer" id="navItemFooter" data-editable-id="nav_dd_footer" class="block px-3 py-2 rounded-xl text-xs font-semibold text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition-colors">📞 Liên Hệ Ban Truyền Thông</a>
             </div>
@@ -1950,7 +2030,7 @@
           <a href="#portfolio" id="mobItemPortfolio" class="mobile-link block py-2 px-3 rounded-lg text-foam hover:text-cyan hover:bg-white/5 transition-colors border-b border-white/5" data-editable-id="mob_menu_portfolio">Sản Phẩm Media</a>
           <a href="#humans" id="mobItemHumans" class="mobile-link block py-2 px-3 rounded-lg text-foam hover:text-cyan hover:bg-white/5 transition-colors border-b border-white/5" data-editable-id="mob_menu_humans">👥 Humans of Sóng</a>
           <a href="#graffiti" id="mobItemGraffiti" class="mobile-link block py-2 px-3 rounded-lg text-foam hover:text-cyan hover:bg-white/5 transition-colors border-b border-white/5" data-editable-id="mob_menu_graffiti">✍️ Tường Ký Tên Lưu Bút</a>
-          <a href="#community" id="mobItemCommunity" class="mobile-link block py-2 px-3 rounded-lg text-foam hover:text-cyan hover:bg-white/5 transition-colors border-b border-white/5" data-editable-id="mob_menu_community">🏆 Fan Cứng & Góp Ý</a>
+          <a href="#community" id="mobItemCommunity" class="mobile-link block py-2 px-3 rounded-lg text-foam hover:text-cyan hover:bg-white/5 transition-colors border-b border-white/5" data-editable-id="mob_menu_community">💌 Hòm Thư Góp Ý</a>
           <a href="javascript:void(0)" onclick="scrollToTuyenQuan(event)" id="mobItemRecruitment" class="mobile-link block py-2 px-3 rounded-lg text-foam hover:text-cyan hover:bg-white/5 transition-colors border-b border-white/5" data-editable-id="mob_menu_recruitment">Tuyển Quân</a>
           <a href="#footer" id="mobItemFooter" class="mobile-link block py-2 px-3 rounded-lg text-foam hover:text-cyan hover:bg-white/5 transition-colors" data-editable-id="mob_menu_footer">📞 Liên Hệ Ban Truyền Thông</a>
         </div>
@@ -3193,7 +3273,7 @@
     
 
     <!-- =================================================================== -->
-    <!-- 8.5. CỘNG ĐỒNG SÓNG: BẢNG VÀNG FAN CỨNG & HÒM THƯ GÓP Ý            -->
+    <!-- 8.5. CỘNG ĐỒNG SÓNG: HÒM THƯ GÓP Ý & Ý TƯỞNG HỌC ĐƯỜNG            -->
     <!-- =================================================================== -->
     <section id="community" class="relative py-24 bg-transparent border-t border-sky-500/20 overflow-hidden">
       <!-- Glow ambient background -->
@@ -3202,101 +3282,21 @@
 
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
         <!-- Section Header -->
-        <div class="text-center max-w-3xl mx-auto mb-16">
+        <div class="text-center max-w-3xl mx-auto mb-12 sm:mb-14">
           <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-accent-gold/10 border border-accent-gold/30 text-accent-gold text-xs sm:text-sm font-bold uppercase tracking-wider mb-4 shadow-glow-orange">
-            <span class="animate-bounce">🏆</span> GẮN KẾT CỘNG ĐỒNG HỌC ĐƯỜNG
+            <span class="animate-bounce">💌</span> GẮN KẾT CỘNG ĐỒNG HỌC ĐƯỜNG
           </div>
           <h2 class="text-3xl sm:text-4xl lg:text-5xl font-black text-white tracking-tight mb-4" data-editable-id="section_community_title" style="line-height: 1.35;">
-            Bảng Vàng Fan Cứng & <span class="bg-gradient-to-r from-accent-gold via-amber-300 to-orange-400 bg-clip-text text-transparent">Hòm Thư Góp Ý</span>
+            Hòm Thư <span class="bg-gradient-to-r from-accent-gold via-amber-300 to-orange-400 bg-clip-text text-transparent">Góp Ý &amp; Ý Tưởng</span>
           </h2>
           <p class="text-slate-300 text-sm sm:text-base leading-relaxed" data-editable-id="section_community_desc">
-            Vinh danh những người bạn đồng hành tích cực nhất và đón nhận mọi ý tưởng sáng tạo gửi đến CLB Truyền thông <strong class="text-cyan-300">THPT Hà Trung</strong>!
+            Đón nhận mọi ý tưởng sáng tạo và lời nhắn gửi đến Ban Truyền Thông <strong class="text-cyan-300">THPT Hà Trung</strong>!
           </p>
         </div>
 
-        <!-- 2 Columns Grid: Column 1 = Leaderboard, Column 2 = Suggestion Box -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10">
-          
-          <!-- Column 1: Leaderboard (lg:col-span-6) -->
-          <div class="lg:col-span-6 flex flex-col">
-            <div class="glass-deep rounded-3xl p-6 sm:p-8 border border-white/10 shadow-2xl flex-1 flex flex-col justify-between">
-              <div>
-                <!-- Header -->
-                <div class="flex items-start sm:items-center justify-between gap-3 pb-4 border-b border-white/10 mb-6">
-                  <div class="flex items-center gap-3">
-                    <span class="text-2xl p-2.5 rounded-2xl bg-amber-500/15 border border-amber-400/30 text-accent-gold shrink-0">🥇</span>
-                    <div>
-                      <h3 class="text-base sm:text-lg font-black text-white leading-tight break-words min-w-0" data-editable-id="community_leaderboard_title">Bảng Xếp Hạng Fan Cứng</h3>
-                      <p class="text-xs text-slate-400" data-editable-id="community_leaderboard_desc">Thả tim (+5đ) • Viết lưu bút (+50đ) • Lướt sóng (x2đ)</p>
-                    </div>
-                  </div>
-                  <span class="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-cyan/15 text-cyan text-[11px] font-bold border border-cyan/30">Live Rank</span>
-                </div>
-
-                <!-- User Current Points Card -->
-                <div class="p-4 rounded-2xl bg-gradient-to-r from-cyan/15 via-blue-900/30 to-purple-900/20 border border-cyan-400/30 mb-6">
-                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2">
-                    <div>
-                      <span class="text-[11px] text-cyan-200 font-semibold uppercase tracking-wider block">Điểm Cống Hiến Của Bạn</span>
-                      <div class="flex items-baseline gap-1.5 mt-0.5">
-                        <span id="userLivePoints" class="text-3xl font-black text-cyan drop-shadow-[0_0_12px_rgba(0,229,255,0.6)]">0</span>
-                        <span class="text-xs text-slate-300 font-bold">điểm</span>
-                      </div>
-                    </div>
-                    <div class="grid grid-cols-3 sm:flex sm:flex-col gap-2 sm:gap-0.5 text-left sm:text-right text-[11px] text-slate-300 min-w-0">
-                      <div>💖 Tim: <strong id="userStatsHearts" class="text-cyan">0</strong></div>
-                      <div>📝 Kỷ niệm: <strong id="userStatsNotes" class="text-accent-gold">0</strong></div>
-                      <div>🏄 Game: <strong id="userStatsSurf" class="text-emerald-400">0</strong></div>
-                    </div>
-                  </div>
-
-                  <!-- User Greeting (Khi đã ghi danh) / Form ghi danh 1 lần -->
-                  <div id="leaderboardUserGreeting" class="hidden pt-3 border-t border-white/10 flex items-center justify-between text-xs">
-                    <div class="flex items-center gap-2">
-                      <span class="text-base">👋</span>
-                      <span class="text-slate-200">Xin chào, <strong id="registeredUserDisplayName" class="text-cyan font-bold">...</strong>!</span>
-                      <button type="button" onclick="promptChangeLeaderboardNickname()" class="text-[10px] text-amber-300 hover:text-amber-200 underline ml-1 cursor-pointer" title="Đổi tên hiển thị trên bảng vàng">✏️ Đổi tên</button>
-                    </div>
-                    <span class="text-[10px] text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                      ⚡ Tự động tích điểm
-                    </span>
-                  </div>
-
-                  <!-- Register Nickname Form (Chỉ hiện khi chưa ghi danh lần nào) -->
-                  <div id="leaderboardRegisterForm" class="pt-3 border-t border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <input type="text" id="leaderboardNicknameInput" placeholder="Nhập tên/lớp của bạn để ghi danh..." maxlength="24" class="w-full min-w-0 sm:flex-1 px-3 py-2 rounded-xl bg-white/10 border border-white/20 focus:border-cyan focus:outline-none text-xs text-white placeholder:text-slate-400 font-semibold" />
-                    <button type="button" onclick="registerToLeaderboard()" class="w-full sm:w-auto shrink-0 justify-center px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white font-bold text-xs shadow-md shadow-orange-900/30 active:scale-95 transition-all whitespace-nowrap cursor-pointer">
-                      Ghi Danh 🏆
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Top 5 Leaderboard List -->
-                <div id="leaderboardEntriesList" class="space-y-2.5">
-                  <!-- Populated by JavaScript -->
-                </div>
-              </div>
-
-              <!-- Nút Chơi Mini-Game "Vượt Sóng Deadline" Tối Ưu Cảm Ứng (Touch-Optimized) -->
-              <div class="pt-4 mt-5 border-t border-white/10 flex flex-col items-center gap-3">
-                <button type="button" 
-                  id="btnPlaySurfGameLeaderboard"
-                  onclick="openSurfGameModal()" 
-                  class="w-full py-3.5 px-6 rounded-2xl bg-gradient-to-r from-purple-600 via-fuchsia-500 to-pink-500 hover:from-purple-500 hover:via-fuchsia-400 hover:to-pink-400 active:scale-95 text-white font-black text-xs sm:text-sm md:text-base shadow-[0_0_25px_rgba(217,70,239,0.45)] hover:shadow-[0_0_35px_rgba(217,70,239,0.7)] transition-all flex items-center justify-center gap-2.5 border border-fuchsia-300/40 cursor-pointer select-none group/btnGame"
-                  title="Mở ngay Mini-Game Vượt Sóng Deadline">
-                  <span class="text-xl sm:text-2xl group-hover/btnGame:animate-bounce transition-transform">🏄</span>
-                  <span class="tracking-wide">Chơi Mini-Game "Vượt Sóng Deadline"</span>
-                  <span class="text-[10px] sm:text-xs px-2.5 py-0.5 rounded-full bg-white/20 text-white font-extrabold uppercase tracking-wider shadow-sm ml-0.5">x2 Điểm ⚡</span>
-                </button>
-                <div class="text-[11px] text-slate-400 text-center italic">
-                  💡 Thả tim thật nhiều ở góc dưới phải và chơi mini-game để leo Top 1 nhé!
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Column 2: Suggestion Mailbox (lg:col-span-6) -->
-          <div class="lg:col-span-6 flex flex-col">
+        <!-- Suggestion Mailbox (Centered Single Column) -->
+        <div class="max-w-3xl mx-auto">
+          <div class="flex flex-col">
             <div class="glass-deep rounded-3xl p-6 sm:p-8 border border-white/10 shadow-2xl flex-1 flex flex-col justify-between">
               <div>
                 <!-- Header -->
@@ -3357,14 +3357,22 @@
                 </form>
               </div>
 
-              <!-- Community Commitment Note -->
-              <div class="pt-4 mt-4 border-t border-white/10 flex items-center gap-2 text-[11px] text-cyan-200/80">
-                <span>🛡️</span>
-                <span>Mọi ý tưởng đóng góp đều được Ban Chủ Nhiệm bảo mật và lắng nghe trân trọng!</span>
+              <!-- Community Commitment Note + Mini-Game Shortcut -->
+              <div class="pt-4 mt-5 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-center gap-2 text-[11px] text-cyan-200/80">
+                  <span>🛡️</span>
+                  <span>Mọi ý tưởng đóng góp đều được Ban Chủ Nhiệm bảo mật và lắng nghe trân trọng!</span>
+                </div>
+                <button type="button"
+                  id="btnPlaySurfGameLeaderboard"
+                  onclick="openSurfGameModal()"
+                  class="shrink-0 py-2 px-4 rounded-xl bg-gradient-to-r from-purple-600/80 via-fuchsia-500/80 to-pink-500/80 hover:from-purple-500 hover:via-fuchsia-400 hover:to-pink-400 active:scale-95 text-white font-bold text-xs shadow-lg shadow-fuchsia-900/30 transition-all flex items-center justify-center gap-1.5 border border-fuchsia-300/30 cursor-pointer select-none">
+                  <span>🏄</span>
+                  <span>Chơi Mini-Game "Vượt Sóng Deadline"</span>
+                </button>
               </div>
             </div>
           </div>
-
         </div>
       </div>
     </section>
@@ -4747,7 +4755,7 @@
     // BẢN SAO LƯU DỮ LIỆU GỐC HỆ THỐNG SÓNG OF HT (04/11/2026)
     // Tự động đồng bộ toàn bộ 47 mục cấu hình, thành viên thật và ấn phẩm
     // ===================================================================
-    window.MASTER_BACKUP_STORAGE = {"song_of_ht_custom_widths": "{\"about_quote\":\"max-w-2xl\",\"about_quote_wrap\":\"balance\",\"about_intro_desc\":\"max-w-5xl\",\"about_title\":\"max-w-xl\",\"dept_main_desc\":\"max-w-5xl\",\"section_community_title\":\"w-full\",\"section_community_title_wrap\":\"balance\",\"section_community_desc\":\"w-full\",\"section_community_desc_wrap\":\"balance\"}","song_of_ht_suggestions": "[]","pageViews": "1022","admin_bgm_vol": "0.01","song_of_ht_exam_date_v1": "2027-06-11T07:30:00","song_of_ht_graffiti_v2": "[]","song_of_ht_inline_v2": "{\"nav_brand\":\"SÓNG OF HT\",\"nav_sub\":\"THPT Hà Trung • Phú Vang, Huế\",\"nav_cta_btn\":\"<span>Ứng Tuyển Gen Mới</span>\\n              <svg class=\\\"w-4 h-4\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"hero_badge\":\"&nbsp;TRƯỜNG THPT HÀ TRUNG • PHÚ VANG, HUẾ\",\"hero_title\":\"SÓNG OF HT&nbsp;<div><span class=\\\"gradient-hero-text\\\">BẮT TRỌN THANH XUÂN</span></div>\",\"hero_desc\":\"Ban Truyền Thông chính thức trường THPT Hà Trung (Phú Vang, Thừa Thiên Huế). Nơi lưu giữ ký ức thanh xuân, lan toả những giá trị tích cực và đưa nhịp sống học đường vươn xa cùng sóng đầm phá Tam Giang.\",\"hero_cta_primary\":\"<span>Ứng Tuyển Gen Mới</span>\\n            <svg class=\\\"w-5 h-5 group-hover:translate-x-1 transition-transform\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"hero_cta_secondary\":\"<span>Khám Phá Ấn Phẩm</span>\\n            <svg class=\\\"w-5 h-5 text-cyan\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M19 9l-7 7-7-7\\\"></path></svg>\",\"mascot_caption\":\"<br>\",\"about_chip_1_title\":\"Kỹ Thuật\",\"about_chip_1_desc\":\"Ghi trọn khoảnh khắc\",\"about_chip_2_title\":\"Hậu Kỳ\",\"about_chip_2_desc\":\"Phù thuỷ hình ảnh\",\"about_chip_3_title\":\"Content\",\"about_chip_3_desc\":\"Kiến trúc sư con chữ\",\"about_title\":\"Câu Chuyện <span class=\\\"text-cyan\\\">Của Sóng</span>\",\"about_quote\":\"\\\"Sóng không chỉ là tên gọi — đó là cách chúng mình sống, gắn kết và kể câu chuyện thanh xuân Hà Trung.\\\"\",\"about_body\":\"<p>\\n                <strong class=\\\"text-cyan\\\">🌊 Sóng biển phá kiên cường:</strong> Nằm bên bờ đầm phá Tam Giang - Cầu Hai thuộc huyện Phú Vang (Huế), Sóng mang tính cách bền bỉ, dạt dào sức sống của con người miền Trung, không ngừng vươn mình ra biển lớn.\\n              </p>\\n              <p>\\n                <strong class=\\\"text-accent-gold\\\">📡 Sóng truyền thông văn minh:</strong> Tần số kết nối đưa tin tức, gương sáng học đường, bảng vàng thành tích của thầy và trò trường THPT Hà Trung lan toả nhanh chóng, chuẩn mực trên không gian số.\\n              </p>\\n              <p>\\n                <strong class=\\\"text-accent-orange\\\">🔥 Sóng nhiệt huyết tuổi trẻ:</strong> Ba năm cấp ba chỉ có một lần. Sóng of HT chính là ngọn lửa thắp sáng đam mê, giúp các bạn học sinh lưu giữ trọn vẹn những nụ cười và kỷ niệm rực rỡ nhất.\\n              </p>\",\"numbers_title\":\"Những Con Số <span class=\\\"gradient-hero-text\\\">Biết Nói</span>\",\"stat_num_1\":\"520\",\"stat_unit_1\":\"K+\",\"stat_label_1\":\"Lượt tiếp cận trên MXH\",\"stat_sub_1\":\"Fanpage Facebook &amp; TikTok\",\"stat_num_2\":\"65\",\"stat_unit_2\":\"+\",\"stat_label_2\":\"Sự kiện đã đồng hành\",\"stat_sub_2\":\"Khai giảng, 20/11, Hội trại 26/3\",\"stat_num_3\":\"35\",\"stat_unit_3\":\"+\",\"stat_label_3\":\"Chiến dịch truyền thông\",\"stat_sub_3\":\"Viral video &amp; phóng sự ảnh\",\"stat_num_4\":\"48\",\"stat_unit_4\":\"\",\"stat_label_4\":\"Thành viên nòng cốt\",\"stat_sub_4\":\"Học sinh ưu tú 3 khối 10, 11, 12\",\"dept_section_title\":\"3 Mảnh Ghép <span class=\\\"text-cyan\\\">Chuyên Môn</span>\",\"dept_section_desc\":\"Mỗi tiểu ban là một bánh răng hoàn hảo tạo nên cỗ máy truyền thông bền bỉ và sáng tạo của trường THPT Hà Trung.\",\"dept_role_1\":\"NGƯỜI GÁC CỔNG KHOẢNH KHẮC\",\"dept_name_1\":\"Ban Kỹ Thuật\",\"dept_desc_1\":\"Có mặt ở mọi góc sân trường, trực tiếp quay phim cinematic, chụp ảnh sự kiện, livestream và làm chủ ánh sáng hiện trường.\",\"dept_skills_1\":\"<span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">Canon / Sony</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">DJI Gimbal</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">Flycam</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">Góc máy sáng tạo</span>\",\"dept_role_2\":\"PHÙ THUỶ HẬU TRƯỜNG\",\"dept_name_2\":\"Ban Hậu Kỳ\",\"dept_desc_2\":\"Biến những thước phim thô thành video triệu view, thiết kế poster bùng nổ xu hướng, chỉnh màu điện ảnh và dựng recap cuốn hút.\",\"dept_skills_2\":\"<span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Premiere Pro</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">CapCut</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Photoshop</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Illustrator</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Canva</span>\",\"dept_role_3\":\"KIẾN TRÚC SƯ CÂU CHỮ\",\"dept_name_3\":\"Ban Content\",\"dept_desc_3\":\"Lên ý tưởng kịch bản, biên tập bài viết sâu sắc, bắt nhịp trend Gen Z và duy trì tiếng loa phát thanh học đường truyền cảm hứng.\",\"dept_skills_3\":\"<span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Kịch bản phân cảnh</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Notion</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Trend Radar</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Tiếng nói học đường</span>\",\"portfolio_title\":\"Sản Phẩm <span class=\\\"gradient-hero-text\\\">Truyền Thông</span>\",\"humans_title\":\"Humans of <span class=\\\"text-cyan\\\">Sóng</span>\",\"humans_desc\":\"Chân dung những gương mặt nhiệt huyết đứng sau từng khung hình, bài viết và thước phim triệu view.\",\"recruit_badge\":\"MỞ ĐƠN TUYỂN GEN MỚI — NIÊN KHÓA 2026\",\"recruit_title\":\"Gia Nhập Gia Đình <span class=\\\"gradient-hero-text\\\">Sóng of HT</span>\",\"recruit_desc\":\"Thanh xuân cấp ba chỉ có một lần. Dù bạn chưa từng cầm máy ảnh hay chưa viết câu kịch bản nào, chỉ cần một trái tim đầy nhiệt huyết, Sóng luôn sẵn sàng chào đón bạn!\",\"benefit_title_1\":\"Rèn Luyện Kỹ Năng\",\"benefit_desc_1\":\"Đào tạo quay, chụp, dựng phim, viết bài và thiết kế đồ hoạ từ A-Z.\",\"benefit_title_2\":\"Portfolio Cá Nhân\",\"benefit_desc_2\":\"Hồ sơ ấn phẩm thực chiến làm điểm cộng vàng vào các trường Đại học.\",\"benefit_title_3\":\"Gia Đình Thứ Hai\",\"benefit_desc_3\":\"Môi trường gắn kết, những chuyến đi tác nghiệp và kỷ niệm học trò nhớ mãi.\",\"recruit_apply_btn\":\"<span>Nộp Đơn Ứng Tuyển Ngay</span>\\n              <svg class=\\\"w-5 h-5 group-hover:translate-x-1 transition-transform\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"footer_brand\":\"SÓNG OF HT\",\"footer_school\":\"TRƯỜNG THPT HÀ TRUNG\",\"footer_about\":\"Ban Truyền Thông chính thức trường THPT Hà Trung. Tiếng nói tuổi trẻ lan toả từ vùng đầm phá Tam Giang - Cầu Hai ra khắp muôn nơi.\",\"footer_address\":\"<svg class=\\\"w-4 h-4 text-cyan shrink-0 mt-0.5\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z\\\"></path><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M15 11a3 3 0 11-6 0 3 3 0 016 0z\\\"></path></svg>\\n              <span>Địa chỉ: Xã Vinh Hà, Huyện Phú Vang, Tỉnh Thừa Thiên Huế (Khu vực Đầm phá Tam Giang - Cầu Hai)</span>\",\"footer_link_fb\":\"Fanpage Facebook\",\"footer_link_tt\":\"Kênh TikTok Sóng\",\"footer_link_yt\":\"Kênh YouTube Media\",\"footer_copyright\":\"© 2026 Ban Truyền Thông Sóng Of HT — Trường THPT Hà Trung, Phú Vang, Thành Phố Huế. All rights reserved.\"}","song_of_ht_hearts_count": "55","song_of_ht_emergency_config": "{\"enabled\":false,\"text\":\"Đợt tuyển quân Gen Mới đang mở đơn! Các bạn học sinh THPT Hà Trung nhanh tay đăng ký trước hạn chót.\",\"btnText\":\"Xem Ngay\"}","song_of_ht_drag_positions_v2": "{}","song_of_ht_fan_leaderboard": "[{\"id\":\"user_1793550135720\",\"name\":\"Thanh Phúc\",\"score\":7547,\"title\":\"🌊 Thành Viên Tích Cực\",\"badge\":\"⭐\"}]","song_of_ht_user_nickname": "","song_of_ht_inline_edits_v2": "{\"maintenance_title\":\"HỆ THỐNG ĐANG BẢO TRÌ\",\"maintenance_desc\":\"Sóng Of HT đang nâng cấp giao diện và tính năng mới để bắt trọn thanh xuân rực rỡ nhất. Chúng mình sẽ quay lại trong giây lát!\",\"nav_brand\":\"SÓNG OF HT\",\"nav_sub\":\"THPT Hà Trung • Phú Vang, Huế\",\"nav_menu_about\":\"Về Sóng\",\"nav_menu_portfolio\":\"Sản Phẩm Media\",\"nav_menu_recruitment\":\"Tuyển Quân\",\"nav_dropdown_title\":\"Khám Phá\",\"nav_dd_numbers\":\"📊 Thành Tựu &amp; Con Số\",\"nav_dd_departments\":\"🏢 3 Ban Chuyên Môn\",\"nav_dd_humans\":\"👥Góc Của Sóng\",\"nav_dd_graffiti\":\"✍️ Tường Ký Tên Lưu Bút\",\"nav_dd_community\":\"🏆 Fan Cứng &amp; Góp Ý\",\"nav_dd_footer\":\"📞 Liên Hệ\",\"nav_cta_btn\":\"<span>Ứng Tuyển Gen Mới</span>\\n              <svg class=\\\"w-4 h-4\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"mob_menu_about\":\"Về Sóng\",\"mob_menu_numbers\":\"📊 Thành Tựu &amp; Con Số\",\"mob_menu_departments\":\"🏢 3 Ban Chuyên Môn\",\"mob_menu_portfolio\":\"Sản Phẩm Media\",\"mob_menu_humans\":\"👥Góc Của Sóng\",\"mob_menu_graffiti\":\"✍️ Tường Ký Tên Lưu Bút\",\"mob_menu_community\":\"🏆 Fan Cứng &amp; Góp Ý\",\"mob_menu_recruitment\":\"Tuyển Quân\",\"mob_menu_footer\":\"📞 Liên Hệ\",\"hero_badge\":\"THPT HÀ TRUNG\",\"hero_title\":\"SÓNG OF HT&nbsp;<div><span class=\\\"gradient-hero-text\\\">BẮT TRỌN THANH XUÂN</span></div>\",\"hero_cta_primary\":\"<span>Ứng Tuyển Gen Mới</span>\\n            <svg class=\\\"w-5 h-5 group-hover:translate-x-1 transition-transform\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg><span class=\\\"ripple-wave\\\" style=\\\"height: 183px; width: 183px; left: -21.4227px; top: -73.85px;\\\"></span>\",\"hero_cta_secondary\":\"<span>Khám Phá Ấn Phẩm</span>\\n            <svg class=\\\"w-5 h-5 text-cyan\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M19 9l-7 7-7-7\\\"></path></svg>\",\"mascot_caption\":\"<br>\",\"about_title\":\"Ba Ngọn Sóng Tạo Nên <br><span class=\\\"gradient-hero-text\\\">Bản Sắc Sóng of HT</span>\",\"about_intro_desc\":\"<span class=\\\"text-cyan font-bold\\\">Sóng of HT</span> – Ban Truyền thông chính thức trường THPT Hà Trung được thành lập vào ngày <span class=\\\"text-cyan-300 font-semibold\\\">18/12/2025</span>. Chúng mình là nhịp cầu lưu giữ từng mảnh ghép ký ức, thắp lửa cảm hứng học đường và khắc ghi những năm tháng cấp 3 rực rỡ nhất.\",\"about_quote\":\"\\\"Nơi mỗi ngọn sóng mang theo một câu chuyện thanh xuân rực rỡ...\\\"\",\"about_content\":\"<!-- Khối 1: Sóng tuổi trẻ khát vọng -->\\n              <div class=\\\"about-wave-card p-4 rounded-2xl bg-white/[0.04] border border-white/10 reveal active\\\">\\n                <div class=\\\"text-sm sm:text-base leading-relaxed text-slate-200\\\">\\n                  <strong class=\\\"text-cyan font-bold block sm:inline mb-1 sm:mb-0\\\">🌊 Sóng tuổi trẻ khát vọng:</strong>\\n                  Xuất phát từ mái trường THPT Hà Trung (Phú Vang, Thừa Thiên Huế), Sóng Of HT là nhịp đập của nhiệt huyết, sự năng động, sáng tạo và tinh thần dám nghĩ dám làm của tuổi học trò.\\n                </div>\\n              </div>\\n\\n              <!-- Khối 2: Sóng truyền thông văn minh -->\\n              <div class=\\\"about-wave-card p-4 rounded-2xl bg-white/[0.04] border border-white/10 reveal reveal-delay-1 active\\\">\\n                <div class=\\\"text-sm sm:text-base leading-relaxed text-slate-200\\\">\\n                  <strong class=\\\"text-accent-gold font-bold block sm:inline mb-1 sm:mb-0\\\">📡 Sóng truyền thông văn minh:</strong>\\n                  Tần số kết nối đưa tin tức, gương sáng học đường, bảng vàng thành tích của thầy và trò trường THPT Hà Trung lan tỏa nhanh chóng, chuẩn mực trên không gian số.\\n                </div>\\n              </div>\\n\\n              <!-- Khối 3: Sóng nhiệt huyết tuổi trẻ -->\\n              <div class=\\\"about-wave-card p-4 rounded-2xl bg-white/[0.04] border border-white/10 reveal reveal-delay-2 active\\\">\\n                <div class=\\\"text-sm sm:text-base leading-relaxed text-slate-200\\\">\\n                  <strong class=\\\"text-accent-orange font-bold block sm:inline mb-1 sm:mb-0\\\">🔥 Sóng nhiệt huyết tuổi trẻ:</strong>\\n                  Ba năm cấp ba chỉ có một lần. Sóng Of HT chính là ngọn lửa thắp sáng đam mê, giúp các bạn học sinh lưu giữ trọn vẹn những nụ cười và kỷ niệm rực rỡ nhất.\\n                </div>\\n              </div>\",\"numbers_title\":\"Những Con Số <span class=\\\"gradient-hero-text\\\">Biết Nói</span>\",\"numbers_subquote\":\"~ Từng con số là một mảnh ghép thanh xuân được tạo nên bởi tất cả chúng ta ~\",\"stat_num_1\":\"92\",\"stat_unit_1\":\"K+\",\"stat_label_1\":\"Lượt tiếp cận trên MXH\",\"stat_sub_1\":\"Fanpage Facebook &amp; TikTok\",\"stat_num_2\":\"30\",\"stat_unit_2\":\"+\",\"stat_label_2\":\"Sự kiện đã đồng hành\",\"stat_sub_2\":\"Đại hội, Hội trại, Ngoại khóa\",\"stat_num_3\":\"52\",\"stat_unit_3\":\"+\",\"stat_label_3\":\"Ấn phẩm media đã ra mắt\",\"stat_sub_3\":\"Video recap, poster, bộ ảnh\",\"stat_num_4\":\"10\",\"stat_unit_4\":\"+\",\"stat_label_4\":\"Thành viên nòng cốt &amp; CTV\",\"stat_sub_4\":\"Nhiệt huyết cùng tuổi trẻ Hà Trung<br>\",\"achievement_badge\":\"🌟 CÁC DẤU ẤN TỰ HÀO &amp; THÀNH TÍCH ĐÁNG NHỚ\",\"achievement_title_1\":\"Top 10 Cuộc Thi \\\"Check-in Huế Xanh\\\"\",\"achievement_desc_1\":\"Dự án truyền thông của Sóng Of HT đã xuất sắc vượt qua nhiều đối thủ để lọt vào Top 10 chung cuộc của chiến dịch thành phố, lan tỏa mạnh mẽ thông điệp du lịch giảm nhựa và lối sống xanh.\",\"achievement_title_2\":\"Ban Chấp Hành Đoàn Xã Khen Tặng\",\"achievement_desc_2\":\"Ban Truyền thông vinh dự nhận giấy khen từ Ban Chấp hành Đoàn TNCS Hồ Chí Minh xã Phú Vang nhờ những đóng góp tích cực trong công tác tuyên truyền, tổ chức các hoạt động Đoàn và phong trào thanh thiếu niên.\",\"achievement_title_3\":\"Dấu Ấn Lan Tỏa Mạnh Mẽ\",\"achievement_desc_3\":\"Hơn 50+ ấn phẩm media chất lượng cao được ra mắt, đạt hàng chục nghìn lượt tiếp cận và nhận được sự yêu mến, tương tác khủng từ đông đảo học sinh, thầy cô toàn trường.\",\"hearts_title\":\"Lượt Yêu Thích Từ Học Sinh Hà Trung\",\"hearts_desc\":\"Mỗi nút tim là một lời chúc và năng lượng tích cực gửi tới đại gia đình Sóng!\",\"heart_counter_display\":\"55\",\"dept_main_title\":\"3 Mảnh Ghép <span class=\\\"gradient-hero-text\\\">Chuyên Môn</span>\",\"dept_main_desc\":\"Mỗi ban nắm giữ một sứ mệnh riêng, cùng phối hợp nhịp nhàng để tạo nên những sản phẩm truyền thông học đường chỉn chu nhất.\",\"dept_quiz_title\":\"Bạn hợp với ngọn sóng nào nhất?\",\"dept_1_title\":\"Ban Kỹ Thuật\",\"dept_1_sub\":\"Săn Lùng Khoảnh Khắc\",\"dept_1_desc\":\"Những tay máy cự phách luôn có mặt trên mọi mặt trận: từ sân khấu khai giảng, hội thao bùng nổ đến những góc sân trường tĩnh lặng. Quản lý thiết bị máy ảnh, gimbal, kỹ năng bay flycam ghi lại góc nhìn toàn cảnh trường Hà Trung.\",\"dept_1_skills\":\"<div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-cyan\\\">✔</span> Quay phim sự kiện &amp; Cinematic recap</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-cyan\\\">✔</span> Chụp ảnh chân dung &amp; phóng sự học đường</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-cyan\\\">✔</span> Vận hành thiết bị kỹ thuật âm thanh, ánh sáng</div>\",\"dept_2_title\":\"Ban Hậu Kỳ\",\"dept_2_sub\":\"Phù Thủy Hình Ảnh\",\"dept_2_desc\":\"Nơi biến những thước phim thô sơ và hình ảnh rời rạc thành tác phẩm nghệ thuật. Cắt ghép video bắt nhịp trend TikTok, chỉnh màu cinematic, thiết kế ấn phẩm đồ họa nhận diện sự kiện, typography bắt mắt.\",\"dept_2_skills\":\"<div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-gold\\\">✔</span> Dựng video Premiere Pro, CapCut, DaVinci</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-gold\\\">✔</span> Thiết kế Poster sự kiện bằng Photoshop, Illustrator</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-gold\\\">✔</span> Motion Graphics và hiệu ứng âm thanh sống động</div>\",\"dept_3_title\":\"Ban Content\",\"dept_3_sub\":\"Linh Hồn Câu Chữ\",\"dept_3_desc\":\"Cây bút sắc bén truyền tải thông điệp. Chắp bút cho các bài viết truyền cảm hứng, viết kịch bản video ngắn, biên tập nội dung fanpage, sáng tạo caption bắt trend và phỏng vấn các nhân vật học sinh tiêu biểu.\",\"dept_3_skills\":\"<div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-orange\\\">✔</span> Viết bài PR sự kiện, chuyên đề học đường</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-orange\\\">✔</span> Sáng tạo kịch bản video viral, kịch bản phỏng vấn</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-orange\\\">✔</span> Quản trị tương tác Fanpage &amp; các kênh thông tin</div>\",\"portfolio_title\":\"Sản Phẩm <span class=\\\"gradient-hero-text\\\">Truyền Thông</span>\",\"trending_heading\":\"Tiêu Điểm Lan Tỏa — <span class=\\\"gradient-hero-text\\\">Top Ấn Phẩm Triệu View</span>\",\"trending_subheading\":\"Những tác phẩm ghi dấu ấn sâu đậm nhất trong lòng học sinh, cựu học sinh và thầy cô THPT Hà Trung.\",\"humans_title\":\"Góc Nhà <span class=\\\"text-cyan\\\">Sóng</span>\",\"humans_handwriting_quote\":\"~ Mỗi chúng ta là một giọt nước tạo nên ngọn sóng lớn ~\",\"exam_countdown_title\":\"Đếm Ngược Kỳ Thi Tốt Nghiệp THPT 2027\",\"exam_countdown_desc\":\"Chúc các sĩ tử trường THPT Hà Trung tự tin vượt vũ môn, chạm ước mơ đại học! 🌊\",\"recruit_badge\":\"THÀNH VIÊN — NIÊN KHÓA 2026\",\"recruit_title\":\"Gia Nhập Gia Đình <span class=\\\"gradient-hero-text\\\">Sóng Of HT</span>\",\"recruit_subquote\":\"~ Chuyến tàu thanh xuân đang đợi bạn lên boong! ~\",\"recruit_desc\":\"Thanh xuân cấp ba chỉ có một lần. Dù bạn chưa từng cầm máy ảnh hay chưa viết câu kịch bản nào, chỉ cần một trái tim đầy nhiệt huyết, Sóng luôn sẵn sàng chào đón bạn!\",\"recruit_btn_text\":\"<span>Nộp Đơn Ứng Tuyển Ngay</span>\\n              <svg class=\\\"w-6 h-6\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"graffiti_title\":\"Ký Tên <span class=\\\"gradient-hero-text\\\">Tiếp Lửa Thanh Xuân</span>\",\"graffiti_sub\":\"~ Hãy để lại chữ ký, nét vẽ hoặc lời chúc gửi tới Sóng Of HT và trường THPT Hà Trung ~\",\"section_community_title\":\"Bảng Vàng Fan Cứng <span class=\\\"bg-gradient-to-r from-accent-gold via-amber-300 to-orange-400 bg-clip-text text-transparent\\\">Hòm Thư Góp Ý</span>\",\"section_community_desc\":\"Vinh danh những  bạn đồng hành tích cực nhất  \\nĐón nhận mọi ý tưởng sáng tạo gửi đến Ban Truyền Thông <strong class=\\\"text-cyan-300\\\">THPT Hà Trung</strong>!<br>\",\"community_leaderboard_title\":\"Bảng Xếp Hạng Fan Cứng\",\"community_leaderboard_desc\":\"Thả tim (+5đ) • Viết lưu bút (+50đ) • Lướt sóng (x2đ)\",\"community_feedback_title\":\"Hòm Thư Góp Ý &amp; Ý Tưởng\",\"community_feedback_desc\":\"Gửi trực tiếp đến Ban Chủ Nhiệm Sóng Of HT\",\"community_suggestion_count\":\"0\",\"footer_brand\":\"SÓNG OF HT\",\"footer_school\":\"TRƯỜNG THPT HÀ TRUNG\",\"footer_about\":\"Ban Truyền thông chính thức trường THPT Hà Trung. Nơi thắp lửa đam mê và lan toả tiếng nói, tinh thần tự hào của học sinh Hà Trung đi muôn nơi.\",\"footer_address\":\"<svg class=\\\"w-4 h-4 text-cyan shrink-0 mt-0.5\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z\\\"></path><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M15 11a3 3 0 11-6 0 3 3 0 016 0z\\\"></path></svg>\\n              <span>Địa chỉ: Xã Phú Vang,  Thành Phố Huế </span>\",\"footer_col2_title\":\"Liên Kết Nhanh\",\"footer_col3_title\":\"Kênh Chính Thức\",\"footer_link_fb\":\"Fanpage Sóng Of HT\",\"footer_link_tt\":\"Kênh TikTok Sóng Of HT\"}","isViewVisible": "true","song_of_ht_custom_depts_v1": "[\"Ban Chủ Nhiệm\",\"Ban Kỹ Thuật\",\"Ban Hậu Kỳ\",\"Ban Content\",\"Ban Sự Kiện\",\"Ban Hậu Cần\"]","song_of_ht_ticker_speed_v1": "55","song_of_ht_user_surf": "2313","song_of_ht_maintenance_msg": "Sóng Of HT đang nâng cấp giao diện và tính năng mới để bắt trọn thanh xuân rực rỡ nhất. Chúng mình sẽ quay lại trong giây lát!","song_of_ht_user_notes": "8","song_of_ht_user_hearts": "592","song_of_ht_effects_config": "{\"ripple\":true}","song_of_ht_custom_text_colors_per_element": "{\"numbers_subquote\":\"#FFFFFF\",\"achievement_title_2\":\"#FFD166\",\"achievement_title_1\":\"#06D6A0\",\"recruit_subquote\":\"#FFFFFF\",\"stat_num_3\":\"#84e18f\",\"stat_num_4\":\"#FFFFFF\",\"stat_unit_3\":\"#a4eaac\",\"stat_num_2\":\"#FFD166\"}","theme": "dark","song_of_ht_stat_details_v2": "{\"1\":{\"badge\":\"ĐỘ PHỦ SÓNG MXH\",\"badgeClass\":\"bg-cyan/15 text-cyan border-cyan/30\",\"title\":\"👁️ 92.7K+ Lượt Xem &amp; Tiếp Cận Trên Mạng Xã Hội\",\"items\":[\"<li><p data-path-to-node=\\\"3,1,1,0,0\\\">🌐 <b>92</b><b data-path-to-node=\\\"3,1,1,0,0\\\" data-index-in-node=\\\"3\\\">.700+ Lượt xem video</b> trên các nền tảng số và TikTok chính thức của CLB.</p></li>\",\"<span data-path-to-node=\\\"3,1,0,0\\\">📱 <b data-path-to-node=\\\"3,1,0,0\\\" data-index-in-node=\\\"3\\\">4.380+ Lượt tương tác thực tế</b>&nbsp;từ cộng đồng học sinh, cựu học sinh và thầy cô</span><span data-path-to-node=\\\"3,1,0,1\\\" class=\\\"\\\"><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><source-footnote _nghost-ng-c1921951888=\\\"\\\" class=\\\"ng-star-inserted\\\"><sup _ngcontent-ng-c1921951888=\\\"\\\" class=\\\"superscript\\\"><!----></sup></source-footnote><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----></span><span data-path-to-node=\\\"3,1,0,2\\\">.</span>\",\"<li><ul data-path-to-node=\\\"6,1,1\\\"><li><p data-path-to-node=\\\"6,1,1,2,0\\\"><b data-path-to-node=\\\"6,1,1,2,0\\\" data-index-in-node=\\\"0\\\">Tăng trưởng trung bình 45%</b> lượng người theo dõi sau mỗi kỳ sự kiện lớn của trường (như Hội chợ 26/3, Lễ Khai giảng và các giải đấu thể thao).</p></li></ul></li>\"],\"quote\":\"Từng lượt tương tác là minh chứng cho sự quan tâm và tình yêu thương của đại gia đình học sinh Hà Trung.\"},\"2\":{\"badge\":\"SỰ KIỆN ĐỒNG HÀNH\",\"badgeClass\":\"bg-accent-gold/15 text-accent-gold border-accent-gold/30\",\"title\":\"🎬 <b data-path-to-node=\\\"2,0\\\" data-index-in-node=\\\"3\\\">Sự Kiện Bắt Trọn Thanh Xuân</b>\",\"items\":[\"<b data-path-to-node=\\\"5,1,1,0,0\\\" data-index-in-node=\\\"0\\\">🏛️ 15+ Sự kiện trọng điểm toàn trường:</b> Ghi hình trọn vẹn Đại hội Đại biểu Đoàn TNCS Hồ Chí Minh, Lễ Khai giảng năm học mới, các chương trình ngoại khóa ý nghĩa và hoạt động chính trị - xã hội.\",\"<li><p data-path-to-node=\\\"5,1,1,1,0\\\"><b data-path-to-node=\\\"5,1,1,1,0\\\" data-index-in-node=\\\"0\\\">🌺 Lễ hội, Hội chợ &amp; Tết truyền thống:</b> Đồng hành qua các mùa sự kiện lớn như Siêu hội học đường (Shopee), các hoạt động trải nghiệm văn hóa rộn ràng và không khí Tết sum vầy.</p></li>\",\"<li><ul data-path-to-node=\\\"5,1,1\\\"><li><p data-path-to-node=\\\"5,1,1,2,0\\\"><b data-path-to-node=\\\"5,1,1,2,0\\\" data-index-in-node=\\\"0\\\">⚽ 15+ Chương trình ngoại khóa &amp; Giải đấu thể thao:</b> Phối hợp thực hiện các chuỗi sự kiện đặc sắc, Giải bóng đá truyền thống học sinh và các hoạt động phong trào thanh niên sôi nổi.</p></li></ul></li>\"],\"quote\":\"Đội ngũ kỹ thuật của Sóng luôn có mặt sớm nhất và rời đi muộn nhất để bắt trọn từng khoảnh khắc học đường.\"},\"3\":{\"badge\":\"XUẤT BẢN MEDIA\",\"badgeClass\":\"bg-accent-orange/15 text-accent-orange border-accent-orange/30\",\"title\":\"📸 52+ Ấn Phẩm Truyền Thông Ra Mắt\",\"items\":[\"<li><p data-path-to-node=\\\"5,1,1,0,0\\\"><b data-path-to-node=\\\"5,1,1,0,0\\\" data-index-in-node=\\\"0\\\">🎬 13+ Video recap &amp; video ngắn:</b> Bao gồm các video recap sự kiện, phỏng vấn học đường, video ngắn viral.</p></li>\",\"<li><p data-path-to-node=\\\"5,1,1,1,0\\\"><b data-path-to-node=\\\"5,1,1,1,0\\\" data-index-in-node=\\\"0\\\">🖼️ 30+ Bộ album ảnh phóng sự:</b> Lưu giữ trọn vẹn từng khoảnh khắc sân trường, các buổi ngoại khóa và giải đấu thể thao.</p></li>\",\"<li><ul data-path-to-node=\\\"5,1,1\\\"><li><p data-path-to-node=\\\"5,1,1,2,0\\\"><b data-path-to-node=\\\"5,1,1,2,0\\\" data-index-in-node=\\\"0\\\">🎨 9+ Poster thiết kế nhận diện:</b> Các poster sự kiện và infographic phong trào.</p></li></ul></li>\"],\"quote\":\"Mỗi sản phẩm đều được các ban trau chuốt tỉ mỉ từ khâu lên ý tưởng đến hoàn thiện xuất bản.\"},\"4\":{\"badge\":\"CON NGƯỜI & KẾ THỪA\",\"badgeClass\":\"bg-cyan-light/15 text-cyan-light border-cyan-light/30\",\"title\":\"<h3 data-path-to-node=\\\"2\\\">🤝 <b data-path-to-node=\\\"2\\\" data-index-in-node=\\\"3\\\">10+ Thành Viên Nòng Cốt &amp; Cộng Tác Viên</b></h3><ul data-path-to-node=\\\"3\\\"><li><p data-path-to-node=\\\"3,0,0\\\"></p></li></ul>\",\"items\":[\"<li><p data-path-to-node=\\\"3,0,0\\\">🌊 <b data-path-to-node=\\\"3,0,0\\\" data-index-in-node=\\\"3\\\">Mới thành lập gần 1 năm</b>: Gắn kết những trái tim đầy nhiệt huyết, cùng nhau xây dựng và phát triển ngôi nhà chung Sóng Of HT từ những bước đi đầu tiên.</p></li>\",\"<li><p data-path-to-node=\\\"3,1,0\\\">💼 <b data-path-to-node=\\\"3,1,0\\\" data-index-in-node=\\\"3\\\">Phân bổ chuyên môn</b>: Hoạt động nhịp nhàng qua 3 bộ phận cốt lõi: Ban Kỹ Thuật, Ban Hậu Kỳ và Ban Content.</p></li>\",\"<ul data-path-to-node=\\\"3\\\"><li><p data-path-to-node=\\\"3,2,0\\\">🎓 <b data-path-to-node=\\\"3,2,0\\\" data-index-in-node=\\\"3\\\">Mạng lưới gắn kết bền chặt</b>: Đại gia đình nơi các thành viên luôn sát cánh, học hỏi và chia sẻ những kỷ niệm đẹp dưới mái trường THPT Hà Trung.</p></li></ul><blockquote data-path-to-node=\\\"4\\\"><p data-path-to-node=\\\"4,0\\\"></p></blockquote>\"],\"quote\":\"Không chỉ là nơi cùng nhau làm việc, Sóng Of HT là gia đình thứ hai nuôi dưỡng những ước mơ tuổi trẻ.\"}}","song_of_ht_theme_palette": "gold","song_of_ht_secret_neon": "hatrung","song_of_ht_game_speed": "4.5","song_of_ht_install_dismissed": "1793607019130","song_of_ht_custom_links_v2": "{\"school_fb\":{\"text\":\"Fanpage THPT Hà Trung\",\"url\":\"https://www.facebook.com/profile.php?id=61553751969548&locale=vi_VN\"},\"doan_fb\":{\"text\":\"Website Sóng Of HT\",\"url\":\"https://www.facebook.com\"},\"page_fb\":{\"text\":\"Fanpage Sóng Of HT\",\"url\":\"https://www.facebook.com/songofht?locale=vi_VN\"},\"page_tt\":{\"text\":\"Kênh TikTok Sóng Of HT\",\"url\":\"https://www.tiktok.com/@songofht2025\"},\"recruit\":{\"text\":\"Ứng Tuyển Gen Mới\",\"url\":\"https://docs.google.com/forms/d/e/1FAIpQLSeOMaHnqBumkQ1lAEk3UNzjTCjv_Zu-fI3nUbEyJwRo8RqDPg/viewform?usp=dialog\"}}","song_of_ht_game_multiplier": "2","song_of_ht_menu_nav_config": "{\"nav_numbers\":\"Thành Tựu & Con Số\",\"nav_departments\":\"3 Ban Chuyên Môn\",\"nav_humans\":\"Góc Của Sóng\",\"nav_graffiti\":\"Tường Ký Tên Lưu Bút\",\"nav_community\":\"Fan Cứng & Góp Ý\",\"nav_footer\":\"Liên Hệ\",\"nav_about\":\"Về Sóng\",\"nav_portfolio\":\"Sản Phẩm Media\",\"nav_recruitment\":\"Tuyển Quân\",\"nav_dropdown_title\":\"Khám Phá\"}","song_of_ht_secret_song": "song","song_of_ht_ticker_text_v1": "🌊 Chào mừng bạn đến với Sóng of HT - Ban Truyền thông chính thức THPT Hà Trung\n• ✨ Đợt tuyển quân Gen Mới đang mở đơn, nhanh tay ứng tuyển ngay hôm nay để trở thành mảnh ghép của Sóng!\n• 📸 Cùng bắt trọn từng khung hình thanh xuân rực rỡ dưới mái trường Hà Trung thân thương\n• 🔥 Theo dõi Fanpage Facebook & TikTok chính thức để không bỏ lỡ tin học đường!","song_of_ht_portfolio_categories_v1": "[{\"id\":\"video\",\"name\":\"Video Clip\",\"icon\":\"🎬\",\"color\":\"bg-cyan/20 text-cyan border-cyan/30\"},{\"id\":\"photo\",\"name\":\"Album Ảnh\",\"icon\":\"📸\",\"color\":\"bg-accent-gold/20 text-accent-gold border-accent-gold/30\"},{\"id\":\"design\",\"name\":\"Thiết Kế Poster\",\"icon\":\"🎨\",\"color\":\"bg-purple-500/20 text-purple-300 border-purple-500/30\"}]","song_of_ht_admin_logged_v2": "false","song_of_ht_custom_line_heights": "{\"section_community_title\":\"1.2\"}","song_of_ht_badwords": "chửi, tục, scam, lừa đảo, thù ghét, bạo lực","song_of_ht_maintenance_mode": "false","song_of_ht_secret_game": "game","song_of_ht_surf_highscore": "862"};
+    window.MASTER_BACKUP_STORAGE = {"song_of_ht_custom_widths": "{\"about_quote\":\"max-w-2xl\",\"about_quote_wrap\":\"balance\",\"about_intro_desc\":\"max-w-5xl\",\"about_title\":\"max-w-xl\",\"dept_main_desc\":\"max-w-5xl\",\"section_community_title\":\"w-full\",\"section_community_title_wrap\":\"balance\",\"section_community_desc\":\"w-full\",\"section_community_desc_wrap\":\"balance\"}","song_of_ht_suggestions": "[]","pageViews": "1022","admin_bgm_vol": "0.01","song_of_ht_exam_date_v1": "2027-06-11T07:30:00","song_of_ht_graffiti_v2": "[]","song_of_ht_inline_v2": "{\"nav_brand\":\"SÓNG OF HT\",\"nav_sub\":\"THPT Hà Trung • Phú Vang, Huế\",\"nav_cta_btn\":\"<span>Ứng Tuyển Gen Mới</span>\\n              <svg class=\\\"w-4 h-4\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"hero_badge\":\"&nbsp;TRƯỜNG THPT HÀ TRUNG • PHÚ VANG, HUẾ\",\"hero_title\":\"SÓNG OF HT&nbsp;<div><span class=\\\"gradient-hero-text\\\">BẮT TRỌN THANH XUÂN</span></div>\",\"hero_desc\":\"Ban Truyền Thông chính thức trường THPT Hà Trung (Phú Vang, Thừa Thiên Huế). Nơi lưu giữ ký ức thanh xuân, lan toả những giá trị tích cực và đưa nhịp sống học đường vươn xa cùng sóng đầm phá Tam Giang.\",\"hero_cta_primary\":\"<span>Ứng Tuyển Gen Mới</span>\\n            <svg class=\\\"w-5 h-5 group-hover:translate-x-1 transition-transform\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"hero_cta_secondary\":\"<span>Khám Phá Ấn Phẩm</span>\\n            <svg class=\\\"w-5 h-5 text-cyan\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M19 9l-7 7-7-7\\\"></path></svg>\",\"mascot_caption\":\"<br>\",\"about_chip_1_title\":\"Kỹ Thuật\",\"about_chip_1_desc\":\"Ghi trọn khoảnh khắc\",\"about_chip_2_title\":\"Hậu Kỳ\",\"about_chip_2_desc\":\"Phù thuỷ hình ảnh\",\"about_chip_3_title\":\"Content\",\"about_chip_3_desc\":\"Kiến trúc sư con chữ\",\"about_title\":\"Câu Chuyện <span class=\\\"text-cyan\\\">Của Sóng</span>\",\"about_quote\":\"\\\"Sóng không chỉ là tên gọi — đó là cách chúng mình sống, gắn kết và kể câu chuyện thanh xuân Hà Trung.\\\"\",\"about_body\":\"<p>\\n                <strong class=\\\"text-cyan\\\">🌊 Sóng biển phá kiên cường:</strong> Nằm bên bờ đầm phá Tam Giang - Cầu Hai thuộc huyện Phú Vang (Huế), Sóng mang tính cách bền bỉ, dạt dào sức sống của con người miền Trung, không ngừng vươn mình ra biển lớn.\\n              </p>\\n              <p>\\n                <strong class=\\\"text-accent-gold\\\">📡 Sóng truyền thông văn minh:</strong> Tần số kết nối đưa tin tức, gương sáng học đường, bảng vàng thành tích của thầy và trò trường THPT Hà Trung lan toả nhanh chóng, chuẩn mực trên không gian số.\\n              </p>\\n              <p>\\n                <strong class=\\\"text-accent-orange\\\">🔥 Sóng nhiệt huyết tuổi trẻ:</strong> Ba năm cấp ba chỉ có một lần. Sóng of HT chính là ngọn lửa thắp sáng đam mê, giúp các bạn học sinh lưu giữ trọn vẹn những nụ cười và kỷ niệm rực rỡ nhất.\\n              </p>\",\"numbers_title\":\"Những Con Số <span class=\\\"gradient-hero-text\\\">Biết Nói</span>\",\"stat_num_1\":\"520\",\"stat_unit_1\":\"K+\",\"stat_label_1\":\"Lượt tiếp cận trên MXH\",\"stat_sub_1\":\"Fanpage Facebook &amp; TikTok\",\"stat_num_2\":\"65\",\"stat_unit_2\":\"+\",\"stat_label_2\":\"Sự kiện đã đồng hành\",\"stat_sub_2\":\"Khai giảng, 20/11, Hội trại 26/3\",\"stat_num_3\":\"35\",\"stat_unit_3\":\"+\",\"stat_label_3\":\"Chiến dịch truyền thông\",\"stat_sub_3\":\"Viral video &amp; phóng sự ảnh\",\"stat_num_4\":\"48\",\"stat_unit_4\":\"\",\"stat_label_4\":\"Thành viên nòng cốt\",\"stat_sub_4\":\"Học sinh ưu tú 3 khối 10, 11, 12\",\"dept_section_title\":\"3 Mảnh Ghép <span class=\\\"text-cyan\\\">Chuyên Môn</span>\",\"dept_section_desc\":\"Mỗi tiểu ban là một bánh răng hoàn hảo tạo nên cỗ máy truyền thông bền bỉ và sáng tạo của trường THPT Hà Trung.\",\"dept_role_1\":\"NGƯỜI GÁC CỔNG KHOẢNH KHẮC\",\"dept_name_1\":\"Ban Kỹ Thuật\",\"dept_desc_1\":\"Có mặt ở mọi góc sân trường, trực tiếp quay phim cinematic, chụp ảnh sự kiện, livestream và làm chủ ánh sáng hiện trường.\",\"dept_skills_1\":\"<span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">Canon / Sony</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">DJI Gimbal</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">Flycam</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-cyan border border-cyan/20\\\">Góc máy sáng tạo</span>\",\"dept_role_2\":\"PHÙ THUỶ HẬU TRƯỜNG\",\"dept_name_2\":\"Ban Hậu Kỳ\",\"dept_desc_2\":\"Biến những thước phim thô thành video triệu view, thiết kế poster bùng nổ xu hướng, chỉnh màu điện ảnh và dựng recap cuốn hút.\",\"dept_skills_2\":\"<span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Premiere Pro</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">CapCut</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Photoshop</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Illustrator</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-gold border border-accent-gold/20\\\">Canva</span>\",\"dept_role_3\":\"KIẾN TRÚC SƯ CÂU CHỮ\",\"dept_name_3\":\"Ban Content\",\"dept_desc_3\":\"Lên ý tưởng kịch bản, biên tập bài viết sâu sắc, bắt nhịp trend Gen Z và duy trì tiếng loa phát thanh học đường truyền cảm hứng.\",\"dept_skills_3\":\"<span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Kịch bản phân cảnh</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Notion</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Trend Radar</span>\\n                <span class=\\\"px-2.5 py-1 rounded-lg bg-white/5 text-[11px] font-semibold text-accent-orange border border-accent-orange/20\\\">Tiếng nói học đường</span>\",\"portfolio_title\":\"Sản Phẩm <span class=\\\"gradient-hero-text\\\">Truyền Thông</span>\",\"humans_title\":\"Humans of <span class=\\\"text-cyan\\\">Sóng</span>\",\"humans_desc\":\"Chân dung những gương mặt nhiệt huyết đứng sau từng khung hình, bài viết và thước phim triệu view.\",\"recruit_badge\":\"MỞ ĐƠN TUYỂN GEN MỚI — NIÊN KHÓA 2026\",\"recruit_title\":\"Gia Nhập Gia Đình <span class=\\\"gradient-hero-text\\\">Sóng of HT</span>\",\"recruit_desc\":\"Thanh xuân cấp ba chỉ có một lần. Dù bạn chưa từng cầm máy ảnh hay chưa viết câu kịch bản nào, chỉ cần một trái tim đầy nhiệt huyết, Sóng luôn sẵn sàng chào đón bạn!\",\"benefit_title_1\":\"Rèn Luyện Kỹ Năng\",\"benefit_desc_1\":\"Đào tạo quay, chụp, dựng phim, viết bài và thiết kế đồ hoạ từ A-Z.\",\"benefit_title_2\":\"Portfolio Cá Nhân\",\"benefit_desc_2\":\"Hồ sơ ấn phẩm thực chiến làm điểm cộng vàng vào các trường Đại học.\",\"benefit_title_3\":\"Gia Đình Thứ Hai\",\"benefit_desc_3\":\"Môi trường gắn kết, những chuyến đi tác nghiệp và kỷ niệm học trò nhớ mãi.\",\"recruit_apply_btn\":\"<span>Nộp Đơn Ứng Tuyển Ngay</span>\\n              <svg class=\\\"w-5 h-5 group-hover:translate-x-1 transition-transform\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"footer_brand\":\"SÓNG OF HT\",\"footer_school\":\"TRƯỜNG THPT HÀ TRUNG\",\"footer_about\":\"Ban Truyền Thông chính thức trường THPT Hà Trung. Tiếng nói tuổi trẻ lan toả từ vùng đầm phá Tam Giang - Cầu Hai ra khắp muôn nơi.\",\"footer_address\":\"<svg class=\\\"w-4 h-4 text-cyan shrink-0 mt-0.5\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z\\\"></path><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M15 11a3 3 0 11-6 0 3 3 0 016 0z\\\"></path></svg>\\n              <span>Địa chỉ: Xã Vinh Hà, Huyện Phú Vang, Tỉnh Thừa Thiên Huế (Khu vực Đầm phá Tam Giang - Cầu Hai)</span>\",\"footer_link_fb\":\"Fanpage Facebook\",\"footer_link_tt\":\"Kênh TikTok Sóng\",\"footer_link_yt\":\"Kênh YouTube Media\",\"footer_copyright\":\"© 2026 Ban Truyền Thông Sóng Of HT — Trường THPT Hà Trung, Phú Vang, Thành Phố Huế. All rights reserved.\"}","song_of_ht_hearts_count": "55","song_of_ht_emergency_config": "{\"enabled\":false,\"text\":\"Đợt tuyển quân Gen Mới đang mở đơn! Các bạn học sinh THPT Hà Trung nhanh tay đăng ký trước hạn chót.\",\"btnText\":\"Xem Ngay\"}","song_of_ht_drag_positions_v2": "{}","song_of_ht_user_nickname": "","song_of_ht_inline_edits_v2": "{\"maintenance_title\":\"HỆ THỐNG ĐANG BẢO TRÌ\",\"maintenance_desc\":\"Sóng Of HT đang nâng cấp giao diện và tính năng mới để bắt trọn thanh xuân rực rỡ nhất. Chúng mình sẽ quay lại trong giây lát!\",\"nav_brand\":\"SÓNG OF HT\",\"nav_sub\":\"THPT Hà Trung • Phú Vang, Huế\",\"nav_menu_about\":\"Về Sóng\",\"nav_menu_portfolio\":\"Sản Phẩm Media\",\"nav_menu_recruitment\":\"Tuyển Quân\",\"nav_dropdown_title\":\"Khám Phá\",\"nav_dd_numbers\":\"📊 Thành Tựu &amp; Con Số\",\"nav_dd_departments\":\"🏢 3 Ban Chuyên Môn\",\"nav_dd_humans\":\"👥Góc Của Sóng\",\"nav_dd_graffiti\":\"✍️ Tường Ký Tên Lưu Bút\",\"nav_dd_community\":\"💌 Hòm Thư Góp Ý\",\"nav_dd_footer\":\"📞 Liên Hệ\",\"nav_cta_btn\":\"<span>Ứng Tuyển Gen Mới</span>\\n              <svg class=\\\"w-4 h-4\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"mob_menu_about\":\"Về Sóng\",\"mob_menu_numbers\":\"📊 Thành Tựu &amp; Con Số\",\"mob_menu_departments\":\"🏢 3 Ban Chuyên Môn\",\"mob_menu_portfolio\":\"Sản Phẩm Media\",\"mob_menu_humans\":\"👥Góc Của Sóng\",\"mob_menu_graffiti\":\"✍️ Tường Ký Tên Lưu Bút\",\"mob_menu_community\":\"💌 Hòm Thư Góp Ý\",\"mob_menu_recruitment\":\"Tuyển Quân\",\"mob_menu_footer\":\"📞 Liên Hệ\",\"hero_badge\":\"THPT HÀ TRUNG\",\"hero_title\":\"SÓNG OF HT&nbsp;<div><span class=\\\"gradient-hero-text\\\">BẮT TRỌN THANH XUÂN</span></div>\",\"hero_cta_primary\":\"<span>Ứng Tuyển Gen Mới</span>\\n            <svg class=\\\"w-5 h-5 group-hover:translate-x-1 transition-transform\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg><span class=\\\"ripple-wave\\\" style=\\\"height: 183px; width: 183px; left: -21.4227px; top: -73.85px;\\\"></span>\",\"hero_cta_secondary\":\"<span>Khám Phá Ấn Phẩm</span>\\n            <svg class=\\\"w-5 h-5 text-cyan\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M19 9l-7 7-7-7\\\"></path></svg>\",\"mascot_caption\":\"<br>\",\"about_title\":\"Ba Ngọn Sóng Tạo Nên <br><span class=\\\"gradient-hero-text\\\">Bản Sắc Sóng of HT</span>\",\"about_intro_desc\":\"<span class=\\\"text-cyan font-bold\\\">Sóng of HT</span> – Ban Truyền thông chính thức trường THPT Hà Trung được thành lập vào ngày <span class=\\\"text-cyan-300 font-semibold\\\">18/12/2025</span>. Chúng mình là nhịp cầu lưu giữ từng mảnh ghép ký ức, thắp lửa cảm hứng học đường và khắc ghi những năm tháng cấp 3 rực rỡ nhất.\",\"about_quote\":\"\\\"Nơi mỗi ngọn sóng mang theo một câu chuyện thanh xuân rực rỡ...\\\"\",\"about_content\":\"<!-- Khối 1: Sóng tuổi trẻ khát vọng -->\\n              <div class=\\\"about-wave-card p-4 rounded-2xl bg-white/[0.04] border border-white/10 reveal active\\\">\\n                <div class=\\\"text-sm sm:text-base leading-relaxed text-slate-200\\\">\\n                  <strong class=\\\"text-cyan font-bold block sm:inline mb-1 sm:mb-0\\\">🌊 Sóng tuổi trẻ khát vọng:</strong>\\n                  Xuất phát từ mái trường THPT Hà Trung (Phú Vang, Thừa Thiên Huế), Sóng Of HT là nhịp đập của nhiệt huyết, sự năng động, sáng tạo và tinh thần dám nghĩ dám làm của tuổi học trò.\\n                </div>\\n              </div>\\n\\n              <!-- Khối 2: Sóng truyền thông văn minh -->\\n              <div class=\\\"about-wave-card p-4 rounded-2xl bg-white/[0.04] border border-white/10 reveal reveal-delay-1 active\\\">\\n                <div class=\\\"text-sm sm:text-base leading-relaxed text-slate-200\\\">\\n                  <strong class=\\\"text-accent-gold font-bold block sm:inline mb-1 sm:mb-0\\\">📡 Sóng truyền thông văn minh:</strong>\\n                  Tần số kết nối đưa tin tức, gương sáng học đường, bảng vàng thành tích của thầy và trò trường THPT Hà Trung lan tỏa nhanh chóng, chuẩn mực trên không gian số.\\n                </div>\\n              </div>\\n\\n              <!-- Khối 3: Sóng nhiệt huyết tuổi trẻ -->\\n              <div class=\\\"about-wave-card p-4 rounded-2xl bg-white/[0.04] border border-white/10 reveal reveal-delay-2 active\\\">\\n                <div class=\\\"text-sm sm:text-base leading-relaxed text-slate-200\\\">\\n                  <strong class=\\\"text-accent-orange font-bold block sm:inline mb-1 sm:mb-0\\\">🔥 Sóng nhiệt huyết tuổi trẻ:</strong>\\n                  Ba năm cấp ba chỉ có một lần. Sóng Of HT chính là ngọn lửa thắp sáng đam mê, giúp các bạn học sinh lưu giữ trọn vẹn những nụ cười và kỷ niệm rực rỡ nhất.\\n                </div>\\n              </div>\",\"numbers_title\":\"Những Con Số <span class=\\\"gradient-hero-text\\\">Biết Nói</span>\",\"numbers_subquote\":\"~ Từng con số là một mảnh ghép thanh xuân được tạo nên bởi tất cả chúng ta ~\",\"stat_num_1\":\"92\",\"stat_unit_1\":\"K+\",\"stat_label_1\":\"Lượt tiếp cận trên MXH\",\"stat_sub_1\":\"Fanpage Facebook &amp; TikTok\",\"stat_num_2\":\"30\",\"stat_unit_2\":\"+\",\"stat_label_2\":\"Sự kiện đã đồng hành\",\"stat_sub_2\":\"Đại hội, Hội trại, Ngoại khóa\",\"stat_num_3\":\"52\",\"stat_unit_3\":\"+\",\"stat_label_3\":\"Ấn phẩm media đã ra mắt\",\"stat_sub_3\":\"Video recap, poster, bộ ảnh\",\"stat_num_4\":\"10\",\"stat_unit_4\":\"+\",\"stat_label_4\":\"Thành viên nòng cốt &amp; CTV\",\"stat_sub_4\":\"Nhiệt huyết cùng tuổi trẻ Hà Trung<br>\",\"achievement_badge\":\"🌟 CÁC DẤU ẤN TỰ HÀO &amp; THÀNH TÍCH ĐÁNG NHỚ\",\"achievement_title_1\":\"Top 10 Cuộc Thi \\\"Check-in Huế Xanh\\\"\",\"achievement_desc_1\":\"Dự án truyền thông của Sóng Of HT đã xuất sắc vượt qua nhiều đối thủ để lọt vào Top 10 chung cuộc của chiến dịch thành phố, lan tỏa mạnh mẽ thông điệp du lịch giảm nhựa và lối sống xanh.\",\"achievement_title_2\":\"Ban Chấp Hành Đoàn Xã Khen Tặng\",\"achievement_desc_2\":\"Ban Truyền thông vinh dự nhận giấy khen từ Ban Chấp hành Đoàn TNCS Hồ Chí Minh xã Phú Vang nhờ những đóng góp tích cực trong công tác tuyên truyền, tổ chức các hoạt động Đoàn và phong trào thanh thiếu niên.\",\"achievement_title_3\":\"Dấu Ấn Lan Tỏa Mạnh Mẽ\",\"achievement_desc_3\":\"Hơn 50+ ấn phẩm media chất lượng cao được ra mắt, đạt hàng chục nghìn lượt tiếp cận và nhận được sự yêu mến, tương tác khủng từ đông đảo học sinh, thầy cô toàn trường.\",\"hearts_title\":\"Lượt Yêu Thích Từ Học Sinh Hà Trung\",\"hearts_desc\":\"Mỗi nút tim là một lời chúc và năng lượng tích cực gửi tới đại gia đình Sóng!\",\"heart_counter_display\":\"55\",\"dept_main_title\":\"3 Mảnh Ghép <span class=\\\"gradient-hero-text\\\">Chuyên Môn</span>\",\"dept_main_desc\":\"Mỗi ban nắm giữ một sứ mệnh riêng, cùng phối hợp nhịp nhàng để tạo nên những sản phẩm truyền thông học đường chỉn chu nhất.\",\"dept_quiz_title\":\"Bạn hợp với ngọn sóng nào nhất?\",\"dept_1_title\":\"Ban Kỹ Thuật\",\"dept_1_sub\":\"Săn Lùng Khoảnh Khắc\",\"dept_1_desc\":\"Những tay máy cự phách luôn có mặt trên mọi mặt trận: từ sân khấu khai giảng, hội thao bùng nổ đến những góc sân trường tĩnh lặng. Quản lý thiết bị máy ảnh, gimbal, kỹ năng bay flycam ghi lại góc nhìn toàn cảnh trường Hà Trung.\",\"dept_1_skills\":\"<div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-cyan\\\">✔</span> Quay phim sự kiện &amp; Cinematic recap</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-cyan\\\">✔</span> Chụp ảnh chân dung &amp; phóng sự học đường</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-cyan\\\">✔</span> Vận hành thiết bị kỹ thuật âm thanh, ánh sáng</div>\",\"dept_2_title\":\"Ban Hậu Kỳ\",\"dept_2_sub\":\"Phù Thủy Hình Ảnh\",\"dept_2_desc\":\"Nơi biến những thước phim thô sơ và hình ảnh rời rạc thành tác phẩm nghệ thuật. Cắt ghép video bắt nhịp trend TikTok, chỉnh màu cinematic, thiết kế ấn phẩm đồ họa nhận diện sự kiện, typography bắt mắt.\",\"dept_2_skills\":\"<div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-gold\\\">✔</span> Dựng video Premiere Pro, CapCut, DaVinci</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-gold\\\">✔</span> Thiết kế Poster sự kiện bằng Photoshop, Illustrator</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-gold\\\">✔</span> Motion Graphics và hiệu ứng âm thanh sống động</div>\",\"dept_3_title\":\"Ban Content\",\"dept_3_sub\":\"Linh Hồn Câu Chữ\",\"dept_3_desc\":\"Cây bút sắc bén truyền tải thông điệp. Chắp bút cho các bài viết truyền cảm hứng, viết kịch bản video ngắn, biên tập nội dung fanpage, sáng tạo caption bắt trend và phỏng vấn các nhân vật học sinh tiêu biểu.\",\"dept_3_skills\":\"<div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-orange\\\">✔</span> Viết bài PR sự kiện, chuyên đề học đường</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-orange\\\">✔</span> Sáng tạo kịch bản video viral, kịch bản phỏng vấn</div>\\n              <div class=\\\"flex items-center gap-2\\\"><span class=\\\"text-accent-orange\\\">✔</span> Quản trị tương tác Fanpage &amp; các kênh thông tin</div>\",\"portfolio_title\":\"Sản Phẩm <span class=\\\"gradient-hero-text\\\">Truyền Thông</span>\",\"trending_heading\":\"Tiêu Điểm Lan Tỏa — <span class=\\\"gradient-hero-text\\\">Top Ấn Phẩm Triệu View</span>\",\"trending_subheading\":\"Những tác phẩm ghi dấu ấn sâu đậm nhất trong lòng học sinh, cựu học sinh và thầy cô THPT Hà Trung.\",\"humans_title\":\"Góc Nhà <span class=\\\"text-cyan\\\">Sóng</span>\",\"humans_handwriting_quote\":\"~ Mỗi chúng ta là một giọt nước tạo nên ngọn sóng lớn ~\",\"exam_countdown_title\":\"Đếm Ngược Kỳ Thi Tốt Nghiệp THPT 2027\",\"exam_countdown_desc\":\"Chúc các sĩ tử trường THPT Hà Trung tự tin vượt vũ môn, chạm ước mơ đại học! 🌊\",\"recruit_badge\":\"THÀNH VIÊN — NIÊN KHÓA 2026\",\"recruit_title\":\"Gia Nhập Gia Đình <span class=\\\"gradient-hero-text\\\">Sóng Of HT</span>\",\"recruit_subquote\":\"~ Chuyến tàu thanh xuân đang đợi bạn lên boong! ~\",\"recruit_desc\":\"Thanh xuân cấp ba chỉ có một lần. Dù bạn chưa từng cầm máy ảnh hay chưa viết câu kịch bản nào, chỉ cần một trái tim đầy nhiệt huyết, Sóng luôn sẵn sàng chào đón bạn!\",\"recruit_btn_text\":\"<span>Nộp Đơn Ứng Tuyển Ngay</span>\\n              <svg class=\\\"w-6 h-6\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M14 5l7 7m0 0l-7 7m7-7H3\\\"></path></svg>\",\"graffiti_title\":\"Ký Tên <span class=\\\"gradient-hero-text\\\">Tiếp Lửa Thanh Xuân</span>\",\"graffiti_sub\":\"~ Hãy để lại chữ ký, nét vẽ hoặc lời chúc gửi tới Sóng Of HT và trường THPT Hà Trung ~\",\"section_community_title\":\"Hòm Thư <span class=\\\"bg-gradient-to-r from-accent-gold via-amber-300 to-orange-400 bg-clip-text text-transparent\\\">Góp Ý &amp; Ý Tưởng</span>\",\"section_community_desc\":\"Đón nhận mọi ý tưởng sáng tạo và lời nhắn gửi đến Ban Truyền Thông <strong class=\\\"text-cyan-300\\\">THPT Hà Trung</strong>!\",\"community_feedback_title\":\"Hòm Thư Góp Ý &amp; Ý Tưởng\",\"community_feedback_desc\":\"Gửi trực tiếp đến Ban Chủ Nhiệm Sóng Of HT\",\"community_suggestion_count\":\"0\",\"footer_brand\":\"SÓNG OF HT\",\"footer_school\":\"TRƯỜNG THPT HÀ TRUNG\",\"footer_about\":\"Ban Truyền thông chính thức trường THPT Hà Trung. Nơi thắp lửa đam mê và lan toả tiếng nói, tinh thần tự hào của học sinh Hà Trung đi muôn nơi.\",\"footer_address\":\"<svg class=\\\"w-4 h-4 text-cyan shrink-0 mt-0.5\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" viewBox=\\\"0 0 24 24\\\"><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z\\\"></path><path stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\" stroke-width=\\\"2\\\" d=\\\"M15 11a3 3 0 11-6 0 3 3 0 016 0z\\\"></path></svg>\\n              <span>Địa chỉ: Xã Phú Vang,  Thành Phố Huế </span>\",\"footer_col2_title\":\"Liên Kết Nhanh\",\"footer_col3_title\":\"Kênh Chính Thức\",\"footer_link_fb\":\"Fanpage Sóng Of HT\",\"footer_link_tt\":\"Kênh TikTok Sóng Of HT\"}","isViewVisible": "true","song_of_ht_custom_depts_v1": "[\"Ban Chủ Nhiệm\",\"Ban Kỹ Thuật\",\"Ban Hậu Kỳ\",\"Ban Content\",\"Ban Sự Kiện\",\"Ban Hậu Cần\"]","song_of_ht_ticker_speed_v1": "55","song_of_ht_user_surf": "2313","song_of_ht_maintenance_msg": "Sóng Of HT đang nâng cấp giao diện và tính năng mới để bắt trọn thanh xuân rực rỡ nhất. Chúng mình sẽ quay lại trong giây lát!","song_of_ht_user_notes": "8","song_of_ht_user_hearts": "592","song_of_ht_effects_config": "{\"ripple\":true}","song_of_ht_custom_text_colors_per_element": "{\"numbers_subquote\":\"#FFFFFF\",\"achievement_title_2\":\"#FFD166\",\"achievement_title_1\":\"#06D6A0\",\"recruit_subquote\":\"#FFFFFF\",\"stat_num_3\":\"#84e18f\",\"stat_num_4\":\"#FFFFFF\",\"stat_unit_3\":\"#a4eaac\",\"stat_num_2\":\"#FFD166\"}","theme": "dark","song_of_ht_stat_details_v2": "{\"1\":{\"badge\":\"ĐỘ PHỦ SÓNG MXH\",\"badgeClass\":\"bg-cyan/15 text-cyan border-cyan/30\",\"title\":\"👁️ 92.7K+ Lượt Xem &amp; Tiếp Cận Trên Mạng Xã Hội\",\"items\":[\"<li><p data-path-to-node=\\\"3,1,1,0,0\\\">🌐 <b>92</b><b data-path-to-node=\\\"3,1,1,0,0\\\" data-index-in-node=\\\"3\\\">.700+ Lượt xem video</b> trên các nền tảng số và TikTok chính thức của CLB.</p></li>\",\"<span data-path-to-node=\\\"3,1,0,0\\\">📱 <b data-path-to-node=\\\"3,1,0,0\\\" data-index-in-node=\\\"3\\\">4.380+ Lượt tương tác thực tế</b>&nbsp;từ cộng đồng học sinh, cựu học sinh và thầy cô</span><span data-path-to-node=\\\"3,1,0,1\\\" class=\\\"\\\"><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><source-footnote _nghost-ng-c1921951888=\\\"\\\" class=\\\"ng-star-inserted\\\"><sup _ngcontent-ng-c1921951888=\\\"\\\" class=\\\"superscript\\\"><!----></sup></source-footnote><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----><!----></span><span data-path-to-node=\\\"3,1,0,2\\\">.</span>\",\"<li><ul data-path-to-node=\\\"6,1,1\\\"><li><p data-path-to-node=\\\"6,1,1,2,0\\\"><b data-path-to-node=\\\"6,1,1,2,0\\\" data-index-in-node=\\\"0\\\">Tăng trưởng trung bình 45%</b> lượng người theo dõi sau mỗi kỳ sự kiện lớn của trường (như Hội chợ 26/3, Lễ Khai giảng và các giải đấu thể thao).</p></li></ul></li>\"],\"quote\":\"Từng lượt tương tác là minh chứng cho sự quan tâm và tình yêu thương của đại gia đình học sinh Hà Trung.\"},\"2\":{\"badge\":\"SỰ KIỆN ĐỒNG HÀNH\",\"badgeClass\":\"bg-accent-gold/15 text-accent-gold border-accent-gold/30\",\"title\":\"🎬 <b data-path-to-node=\\\"2,0\\\" data-index-in-node=\\\"3\\\">Sự Kiện Bắt Trọn Thanh Xuân</b>\",\"items\":[\"<b data-path-to-node=\\\"5,1,1,0,0\\\" data-index-in-node=\\\"0\\\">🏛️ 15+ Sự kiện trọng điểm toàn trường:</b> Ghi hình trọn vẹn Đại hội Đại biểu Đoàn TNCS Hồ Chí Minh, Lễ Khai giảng năm học mới, các chương trình ngoại khóa ý nghĩa và hoạt động chính trị - xã hội.\",\"<li><p data-path-to-node=\\\"5,1,1,1,0\\\"><b data-path-to-node=\\\"5,1,1,1,0\\\" data-index-in-node=\\\"0\\\">🌺 Lễ hội, Hội chợ &amp; Tết truyền thống:</b> Đồng hành qua các mùa sự kiện lớn như Siêu hội học đường (Shopee), các hoạt động trải nghiệm văn hóa rộn ràng và không khí Tết sum vầy.</p></li>\",\"<li><ul data-path-to-node=\\\"5,1,1\\\"><li><p data-path-to-node=\\\"5,1,1,2,0\\\"><b data-path-to-node=\\\"5,1,1,2,0\\\" data-index-in-node=\\\"0\\\">⚽ 15+ Chương trình ngoại khóa &amp; Giải đấu thể thao:</b> Phối hợp thực hiện các chuỗi sự kiện đặc sắc, Giải bóng đá truyền thống học sinh và các hoạt động phong trào thanh niên sôi nổi.</p></li></ul></li>\"],\"quote\":\"Đội ngũ kỹ thuật của Sóng luôn có mặt sớm nhất và rời đi muộn nhất để bắt trọn từng khoảnh khắc học đường.\"},\"3\":{\"badge\":\"XUẤT BẢN MEDIA\",\"badgeClass\":\"bg-accent-orange/15 text-accent-orange border-accent-orange/30\",\"title\":\"📸 52+ Ấn Phẩm Truyền Thông Ra Mắt\",\"items\":[\"<li><p data-path-to-node=\\\"5,1,1,0,0\\\"><b data-path-to-node=\\\"5,1,1,0,0\\\" data-index-in-node=\\\"0\\\">🎬 13+ Video recap &amp; video ngắn:</b> Bao gồm các video recap sự kiện, phỏng vấn học đường, video ngắn viral.</p></li>\",\"<li><p data-path-to-node=\\\"5,1,1,1,0\\\"><b data-path-to-node=\\\"5,1,1,1,0\\\" data-index-in-node=\\\"0\\\">🖼️ 30+ Bộ album ảnh phóng sự:</b> Lưu giữ trọn vẹn từng khoảnh khắc sân trường, các buổi ngoại khóa và giải đấu thể thao.</p></li>\",\"<li><ul data-path-to-node=\\\"5,1,1\\\"><li><p data-path-to-node=\\\"5,1,1,2,0\\\"><b data-path-to-node=\\\"5,1,1,2,0\\\" data-index-in-node=\\\"0\\\">🎨 9+ Poster thiết kế nhận diện:</b> Các poster sự kiện và infographic phong trào.</p></li></ul></li>\"],\"quote\":\"Mỗi sản phẩm đều được các ban trau chuốt tỉ mỉ từ khâu lên ý tưởng đến hoàn thiện xuất bản.\"},\"4\":{\"badge\":\"CON NGƯỜI & KẾ THỪA\",\"badgeClass\":\"bg-cyan-light/15 text-cyan-light border-cyan-light/30\",\"title\":\"<h3 data-path-to-node=\\\"2\\\">🤝 <b data-path-to-node=\\\"2\\\" data-index-in-node=\\\"3\\\">10+ Thành Viên Nòng Cốt &amp; Cộng Tác Viên</b></h3><ul data-path-to-node=\\\"3\\\"><li><p data-path-to-node=\\\"3,0,0\\\"></p></li></ul>\",\"items\":[\"<li><p data-path-to-node=\\\"3,0,0\\\">🌊 <b data-path-to-node=\\\"3,0,0\\\" data-index-in-node=\\\"3\\\">Mới thành lập gần 1 năm</b>: Gắn kết những trái tim đầy nhiệt huyết, cùng nhau xây dựng và phát triển ngôi nhà chung Sóng Of HT từ những bước đi đầu tiên.</p></li>\",\"<li><p data-path-to-node=\\\"3,1,0\\\">💼 <b data-path-to-node=\\\"3,1,0\\\" data-index-in-node=\\\"3\\\">Phân bổ chuyên môn</b>: Hoạt động nhịp nhàng qua 3 bộ phận cốt lõi: Ban Kỹ Thuật, Ban Hậu Kỳ và Ban Content.</p></li>\",\"<ul data-path-to-node=\\\"3\\\"><li><p data-path-to-node=\\\"3,2,0\\\">🎓 <b data-path-to-node=\\\"3,2,0\\\" data-index-in-node=\\\"3\\\">Mạng lưới gắn kết bền chặt</b>: Đại gia đình nơi các thành viên luôn sát cánh, học hỏi và chia sẻ những kỷ niệm đẹp dưới mái trường THPT Hà Trung.</p></li></ul><blockquote data-path-to-node=\\\"4\\\"><p data-path-to-node=\\\"4,0\\\"></p></blockquote>\"],\"quote\":\"Không chỉ là nơi cùng nhau làm việc, Sóng Of HT là gia đình thứ hai nuôi dưỡng những ước mơ tuổi trẻ.\"}}","song_of_ht_theme_palette": "gold","song_of_ht_secret_neon": "hatrung","song_of_ht_game_speed": "4.5","song_of_ht_install_dismissed": "1793607019130","song_of_ht_custom_links_v2": "{\"school_fb\":{\"text\":\"Fanpage THPT Hà Trung\",\"url\":\"https://www.facebook.com/profile.php?id=61553751969548&locale=vi_VN\"},\"doan_fb\":{\"text\":\"Website Sóng Of HT\",\"url\":\"https://www.facebook.com\"},\"page_fb\":{\"text\":\"Fanpage Sóng Of HT\",\"url\":\"https://www.facebook.com/songofht?locale=vi_VN\"},\"page_tt\":{\"text\":\"Kênh TikTok Sóng Of HT\",\"url\":\"https://www.tiktok.com/@songofht2025\"},\"recruit\":{\"text\":\"Ứng Tuyển Gen Mới\",\"url\":\"https://docs.google.com/forms/d/e/1FAIpQLSeOMaHnqBumkQ1lAEk3UNzjTCjv_Zu-fI3nUbEyJwRo8RqDPg/viewform?usp=dialog\"}}","song_of_ht_game_multiplier": "2","song_of_ht_menu_nav_config": "{\"nav_numbers\":\"Thành Tựu & Con Số\",\"nav_departments\":\"3 Ban Chuyên Môn\",\"nav_humans\":\"Góc Của Sóng\",\"nav_graffiti\":\"Tường Ký Tên Lưu Bút\",\"nav_community\":\"💌 Hòm Thư Góp Ý\",\"nav_footer\":\"Liên Hệ\",\"nav_about\":\"Về Sóng\",\"nav_portfolio\":\"Sản Phẩm Media\",\"nav_recruitment\":\"Tuyển Quân\",\"nav_dropdown_title\":\"Khám Phá\"}","song_of_ht_secret_song": "song","song_of_ht_ticker_text_v1": "🌊 Chào mừng bạn đến với Sóng of HT - Ban Truyền thông chính thức THPT Hà Trung\n• ✨ Đợt tuyển quân Gen Mới đang mở đơn, nhanh tay ứng tuyển ngay hôm nay để trở thành mảnh ghép của Sóng!\n• 📸 Cùng bắt trọn từng khung hình thanh xuân rực rỡ dưới mái trường Hà Trung thân thương\n• 🔥 Theo dõi Fanpage Facebook & TikTok chính thức để không bỏ lỡ tin học đường!","song_of_ht_portfolio_categories_v1": "[{\"id\":\"video\",\"name\":\"Video Clip\",\"icon\":\"🎬\",\"color\":\"bg-cyan/20 text-cyan border-cyan/30\"},{\"id\":\"photo\",\"name\":\"Album Ảnh\",\"icon\":\"📸\",\"color\":\"bg-accent-gold/20 text-accent-gold border-accent-gold/30\"},{\"id\":\"design\",\"name\":\"Thiết Kế Poster\",\"icon\":\"🎨\",\"color\":\"bg-purple-500/20 text-purple-300 border-purple-500/30\"}]","song_of_ht_admin_logged_v2": "false","song_of_ht_custom_line_heights": "{\"section_community_title\":\"1.2\"}","song_of_ht_badwords": "chửi, tục, scam, lừa đảo, thù ghét, bạo lực","song_of_ht_maintenance_mode": "false","song_of_ht_secret_game": "game","song_of_ht_surf_highscore": "862"};
 
     (function hydrateMasterStorage() {
       const SYNC_VER_KEY = 'song_of_ht_synced_version';
@@ -4792,6 +4800,46 @@
           console.log('🌊 [Sóng of HT] Tự động đồng bộ toàn bộ dữ liệu 04/11/2026 thành công!');
         } catch (err) {
           console.warn('Hydration warning:', err);
+        }
+      }
+
+      // Gỡ bỏ dữ liệu và nhãn BXH cũ khỏi bộ nhớ trình duyệt đã lưu trước đây
+      const BXH_REMOVED_MIGRATION_KEY = 'song_of_ht_remove_bxh_v1';
+      if (!localStorage.getItem(BXH_REMOVED_MIGRATION_KEY)) {
+        try {
+          localStorage.removeItem('song_of_ht_fan_leaderboard');
+          const inlineRaw = localStorage.getItem('song_of_ht_inline_edits_v2');
+          if (inlineRaw) {
+            const inlineObj = JSON.parse(inlineRaw);
+            if (inlineObj && typeof inlineObj === 'object') {
+              if (inlineObj.nav_dd_community && /Fan Cứng|Bảng Vàng/i.test(inlineObj.nav_dd_community)) {
+                inlineObj.nav_dd_community = '💌 Hòm Thư Góp Ý';
+              }
+              if (inlineObj.mob_menu_community && /Fan Cứng|Bảng Vàng/i.test(inlineObj.mob_menu_community)) {
+                inlineObj.mob_menu_community = '💌 Hòm Thư Góp Ý';
+              }
+              if (inlineObj.section_community_title && /Fan Cứng|Bảng Vàng/i.test(inlineObj.section_community_title)) {
+                inlineObj.section_community_title = 'Hòm Thư <span class="bg-gradient-to-r from-accent-gold via-amber-300 to-orange-400 bg-clip-text text-transparent">Góp Ý &amp; Ý Tưởng</span>';
+              }
+              if (inlineObj.section_community_desc && /Vinh danh/i.test(inlineObj.section_community_desc)) {
+                inlineObj.section_community_desc = 'Đón nhận mọi ý tưởng sáng tạo và lời nhắn gửi đến Ban Truyền Thông <strong class="text-cyan-300">THPT Hà Trung</strong>!';
+              }
+              delete inlineObj.community_leaderboard_title;
+              delete inlineObj.community_leaderboard_desc;
+              localStorage.setItem('song_of_ht_inline_edits_v2', JSON.stringify(inlineObj));
+            }
+          }
+          const menuRaw = localStorage.getItem('song_of_ht_menu_nav_config');
+          if (menuRaw) {
+            const menuObj = JSON.parse(menuRaw);
+            if (menuObj && typeof menuObj === 'object' && (!menuObj.nav_community || /Fan Cứng|Bảng Vàng/i.test(menuObj.nav_community))) {
+              menuObj.nav_community = '💌 Hòm Thư Góp Ý';
+              localStorage.setItem('song_of_ht_menu_nav_config', JSON.stringify(menuObj));
+            }
+          }
+          localStorage.setItem(BXH_REMOVED_MIGRATION_KEY, '1');
+        } catch (err) {
+          console.warn('BXH cleanup migration warning:', err);
         }
       }
     })();
@@ -5518,13 +5566,12 @@
     const STORAGE_KEY_CATEGORIES = 'song_of_ht_portfolio_categories_v1'; window.STORAGE_KEY_CATEGORIES = STORAGE_KEY_CATEGORIES;
 
     // =============================================================
-    // KẾT NỐI SUPABASE CLOUD DATABASE (bxh, ky, tim) - SÓNG OF HT
+    // KẾT NỐI SUPABASE CLOUD DATABASE (viral_media, ky, gop_y, tim) - SÓNG OF HT
     // =============================================================
     const SUPABASE_PROJECT_URL = 'https://ycifixbmcfjixmmjyfpb.supabase.co';
     const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_plTwcKePEHNn4Jck-Ud_Cw_0V6-xR0A';
     const SUPABASE_TABLE_VIRAL_MEDIA = 'viral_media';
     const SUPABASE_TABLE_KY = 'ky';
-    const SUPABASE_TABLE_BXH = 'bxh';
     const SUPABASE_TABLE_SITE_SETTINGS = 'site_settings';
     const SUPABASE_TABLE_GOP_Y = 'gop_y';
     const SUPABASE_TABLE_TIM = 'tim';
@@ -6906,17 +6953,6 @@
 
       const overlayEl = document.getElementById('surfGameOverOverlay');
       if (overlayEl) overlayEl.classList.remove('hidden');
-
-      // Tự động đồng bộ điểm real-time vào Bảng Xếp Hạng Fan Cứng ngay lập tức mà không cần F5
-      if (typeof window.updateLeaderboardLiveScore === 'function') {
-        window.updateLeaderboardLiveScore();
-      }
-      if (typeof window.syncLiveScoreToLeaderboard === 'function') {
-        window.syncLiveScoreToLeaderboard();
-      }
-      if (typeof window.renderLeaderboard === 'function') {
-        window.renderLeaderboard();
-      }
     }
     window.triggerSeagullFlyBy = triggerSeagullFlyBy;
     window.triggerCyberpunkNeonMode = triggerCyberpunkNeonMode;
@@ -6939,7 +6975,7 @@
       };
       let membersRenderedAtStartup = false;
       try {
-      // Khởi động 5 tính năng độc lạ mới (ID Card, Leaderboard, Mailbox, Water Ripple)
+      // Khởi động các tính năng cộng đồng & hiệu ứng (Mailbox, Water Ripple)
       initWaterRippleTransition();
       checkMaintenanceModeOnLoad();
       restoreEmergencyBanner();
@@ -6952,30 +6988,26 @@
         document.body.classList.add(`theme-${savedThemeOnLoad}`);
       }
       
-      renderLeaderboard();
       // =========================================================================
-      // ĐỒNG BỘ SONG SONG 5 BẢNG SUPABASE SIÊU TỐC VỚI PROMISE.ALL()
+      // ĐỒNG BỘ SONG SONG CÁC BẢNG SUPABASE SIÊU TỐC VỚI PROMISE.ALL()
       // =========================================================================
       updateSuggestionBadge();
 
       Promise.all([
         typeof fetchViralMediaFromSupabase === 'function' ? fetchViralMediaFromSupabase() : Promise.resolve(),
         typeof fetchGraffitiFromSupabase === 'function' ? fetchGraffitiFromSupabase() : Promise.resolve(),
-        typeof fetchLeaderboardFromSupabase === 'function' ? fetchLeaderboardFromSupabase() : Promise.resolve(),
         typeof fetchSiteSettingsFromSupabase === 'function' ? fetchSiteSettingsFromSupabase() : Promise.resolve(),
         typeof fetchSuggestionsFromSupabase === 'function' ? fetchSuggestionsFromSupabase() : Promise.resolve(),
         typeof fetchHeartsFromSupabase === 'function' ? fetchHeartsFromSupabase() : Promise.resolve()
       ]).then(() => {
-        console.log('[Supabase] Đã tải đồng bộ song song 5 bảng thành công (viral_media, ky, bxh, site_settings, gop_y)!');
-        if (typeof syncLiveScoreToLeaderboard === 'function') syncLiveScoreToLeaderboard();
+        console.log('[Supabase] Đã tải đồng bộ song song các bảng thành công (viral_media, ky, site_settings, gop_y, tim)!');
       }).catch(err => {
         console.warn('[Supabase] Lỗi khi tải song song các bảng:', err);
       });
 
-      // Kích hoạt toàn bộ các kênh Realtime cho 5 bảng
+      // Kích hoạt toàn bộ các kênh Realtime cho các bảng dữ liệu
       if (typeof initViralMediaRealtime === 'function') initViralMediaRealtime();
       if (typeof initGraffitiRealtime === 'function') initGraffitiRealtime();
-      if (typeof initLeaderboardRealtime === 'function') initLeaderboardRealtime();
       if (typeof initSiteSettingsRealtime === 'function') initSiteSettingsRealtime();
       if (typeof initSuggestionsRealtime === 'function') initSuggestionsRealtime();
       if (typeof initHeartsRealtime === 'function') initHeartsRealtime();
@@ -8147,7 +8179,6 @@
       safeAdminTask('sản phẩm truyền thông', renderPortfolio);
       safeAdminTask('thành viên', renderMembers);
       safeAdminTask('bảng sinh nhật', renderBirthdayBoard);
-      safeAdminTask('bảng xếp hạng', renderLeaderboard);
       safeAdminTask('hiệu ứng thẻ', init3DTilt);
       safeAdminTask('đồng bộ cài đặt', fetchSiteSettingsFromSupabase);
 
@@ -8223,7 +8254,6 @@
       renderPortfolio();
       renderMembers();
       if (typeof renderBirthdayBoard === 'function') renderBirthdayBoard();
-      renderLeaderboard();
       if (typeof init3DTilt === 'function') init3DTilt();
 
       if (typeof showToast === 'function') {
@@ -9048,7 +9078,7 @@
             image = 'assets/logo-song-of-ht.jpg';
           }
         } else if (imgUrlVal) {
-          image = normalizeMediaImageUrl(imgUrlVal);
+          image = await convertUrlToBase64(normalizeMediaImageUrl(imgUrlVal));
         }
 
         // Nới lỏng Validation: Tự động điền giá trị hợp lý nếu người dùng bỏ trống
@@ -9192,7 +9222,7 @@
             console.error('Lỗi khi nén ảnh cập nhật bài viết:', imgErr);
           }
         } else if (urlInput) {
-          post.image = normalizeMediaImageUrl(urlInput);
+          post.image = await convertUrlToBase64(normalizeMediaImageUrl(urlInput));
         }
 
         saveStoredPortfolio(posts);
@@ -10125,7 +10155,7 @@
             image = 'assets/logo-song-of-ht.jpg';
           }
         } else if (imageUrlInput) {
-          image = normalizeMediaImageUrl(imageUrlInput);
+          image = await convertUrlToBase64(normalizeMediaImageUrl(imageUrlInput));
         }
 
         const newMember = {
@@ -10313,7 +10343,7 @@
             console.error('Lỗi nén ảnh khi sửa thành viên:', imgErr);
           }
         } else if (urlInput) {
-          targetMem.image = normalizeMediaImageUrl(urlInput);
+          targetMem.image = await convertUrlToBase64(normalizeMediaImageUrl(urlInput));
         }
 
         saveStoredMembers(members);
@@ -11463,17 +11493,6 @@
       }, 300);
     }
 
-    function scheduleLiveScoreSync() {
-      if (!localStorage.getItem('song_of_ht_user_nickname')) return;
-      if (liveScoreSyncTimer) clearTimeout(liveScoreSyncTimer);
-      liveScoreSyncTimer = setTimeout(() => {
-        liveScoreSyncTimer = null;
-        if (typeof window.syncLiveScoreToLeaderboard === 'function') {
-          window.syncLiveScoreToLeaderboard();
-        }
-      }, 800);
-    }
-
     async function fetchHeartsFromSupabase() {
       const client = getSupabase();
       if (!client) return;
@@ -11660,12 +11679,10 @@
       current += 1;
       localStorage.setItem(STORAGE_KEY_HEARTS, String(current));
 
-      // Việc ghi snapshot và cập nhật BXH được gộp lại sau khi người dùng ngừng bấm.
+      // Ghi nhận lượt thả tim cục bộ & đồng bộ lên Supabase
       scheduleHeartInlineSnapshot(current);
       const userHearts = Number(localStorage.getItem('song_of_ht_user_hearts')) || 0;
       localStorage.setItem('song_of_ht_user_hearts', String(userHearts + 1));
-      if (typeof updateLeaderboardLiveScore === 'function') updateLeaderboardLiveScore();
-      scheduleLiveScoreSync();
 
       if (display) display.textContent = current.toLocaleString('vi-VN');
 
@@ -12054,6 +12071,30 @@ function initGraffitiWall() {
       }
     }
 
+    function parseGraffitiTimestamp(value) {
+      if (!value) return null;
+      if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+      const raw = String(value).trim();
+      if (!raw) return null;
+      // Nếu Supabase trả về timestamp chưa kèm múi giờ (ví dụ 2026-12-03T04:30:00), coi là UTC
+      const normalized = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)
+        ? raw.replace(' ', 'T') + 'Z'
+        : raw;
+      const parsed = new Date(normalized);
+      return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    function formatGraffitiDate(dateInput) {
+      const parsed = parseGraffitiTimestamp(dateInput);
+      if (!parsed) return 'Lưu bút kỷ niệm';
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric'
+      }).format(parsed);
+    }
+
     async function fetchGraffitiFromSupabase() {
       const client = getSupabase();
       if (!client) return;
@@ -12062,7 +12103,8 @@ function initGraffitiWall() {
         const { data, error } = await client
           .from(SUPABASE_TABLE_KY)
           .select('*')
-          .order('created_at', { ascending: false })
+          .order('created_at', { ascending: false, nullsFirst: false })
+          .order('id', { ascending: false })
           .limit(30);
 
         if (error) {
@@ -12071,18 +12113,55 @@ function initGraffitiWall() {
         }
 
         if (Array.isArray(data)) {
-          const cloudNotes = data.map((row, idx) => {
-            let dateStr = formatGraffitiDate();
-            if (row.created_at) {
-              const createdAt = new Date(row.created_at);
-              if (!Number.isNaN(createdAt.getTime())) dateStr = formatGraffitiDate(createdAt);
+          let previousLocal = [];
+          try {
+            const rawPrev = localStorage.getItem(STORAGE_KEY_GRAFFITI);
+            if (rawPrev) {
+              const parsedPrev = JSON.parse(rawPrev);
+              if (Array.isArray(parsedPrev)) previousLocal = parsedPrev;
             }
+          } catch (e) {}
+
+          const cloudNotes = data.map((row, idx) => {
+            const parsedCreatedAt = parseGraffitiTimestamp(row.created_at);
+            let dateStr = '';
+            let hasExactDate = false;
+            let createdAtIso = null;
+
+            if (parsedCreatedAt) {
+              dateStr = formatGraffitiDate(parsedCreatedAt);
+              createdAtIso = parsedCreatedAt.toISOString();
+              hasExactDate = true;
+            } else {
+              // Nếu dòng trên DB chưa có created_at (null), giữ ngày chuẩn nếu trước đó đã lưu kèm createdAt/hasExactDate;
+              // tuyệt đối không tự lấy new Date() (ngày hôm nay) làm sai ngày đăng!
+              const rowAuthor = row.name || 'Một học sinh Hà Trung ẩn danh';
+              const rowNote = row.message || '';
+              const matchedLocal = previousLocal.find(n =>
+                n &&
+                (n.hasExactDate || n.createdAt) &&
+                (String(n.id) === String(row.id) || (n.author === rowAuthor && n.note === rowNote))
+              );
+              if (matchedLocal && matchedLocal.createdAt) {
+                dateStr = formatGraffitiDate(matchedLocal.createdAt);
+                createdAtIso = matchedLocal.createdAt;
+                hasExactDate = true;
+              } else if (matchedLocal && matchedLocal.hasExactDate && matchedLocal.date) {
+                dateStr = matchedLocal.date;
+                hasExactDate = true;
+              } else {
+                dateStr = 'Lưu bút kỷ niệm';
+              }
+            }
+
             return {
               id: row.id || ('cloud_' + idx),
               author: row.name || 'Một học sinh Hà Trung ẩn danh',
               note: row.message || '',
               drawing: row.signature_data || null,
               date: dateStr,
+              createdAt: createdAtIso,
+              hasExactDate: hasExactDate,
               isCloud: true
             };
           });
@@ -12200,6 +12279,23 @@ function initGraffitiWall() {
       }
     }
 
+    async function insertGraffitiToSupabase(client, entry) {
+      const basePayload = {
+        name: entry.author,
+        message: entry.note,
+        signature_data: entry.drawing
+      };
+      const payloadWithTimestamp = {
+        ...basePayload,
+        created_at: entry.createdAt
+      };
+      let res = await client.from(SUPABASE_TABLE_KY).insert([payloadWithTimestamp]);
+      if (res.error && /created_at/i.test(String(res.error.message || ''))) {
+        res = await client.from(SUPABASE_TABLE_KY).insert([basePayload]);
+      }
+      if (res.error) throw res.error;
+    }
+
     async function pinGraffitiToWall() {
       const authorInput = document.getElementById('graffitiAuthor');
       const noteInput = document.getElementById('graffitiNote');
@@ -12225,11 +12321,15 @@ function initGraffitiWall() {
         }
       }
 
+      const now = new Date();
+      const createdAtIso = now.toISOString();
       const newEntry = {
-        id: 'note_' + Date.now(),
+        id: 'note_' + now.getTime(),
         author: author || 'Một học sinh Hà Trung ẩn danh',
         note: note || 'Chúc Sóng Of HT và trường mình luôn luôn rực rỡ!',
-        date: formatGraffitiDate(new Date()),
+        date: formatGraffitiDate(now),
+        createdAt: createdAtIso,
+        hasExactDate: true,
         drawing: drawingData
       };
 
@@ -12257,18 +12357,7 @@ function initGraffitiWall() {
         try {
           const userNotes = Number(localStorage.getItem('song_of_ht_user_notes')) || 0;
           localStorage.setItem('song_of_ht_user_notes', String(userNotes + 1));
-          if (author && !localStorage.getItem('song_of_ht_user_nickname')) {
-            localStorage.setItem('song_of_ht_user_nickname', author);
-          }
         } catch (err) {}
-
-        try {
-          if (typeof updateLeaderboardLiveScore === 'function') updateLeaderboardLiveScore();
-          if (typeof syncLiveScoreToLeaderboard === 'function') syncLiveScoreToLeaderboard();
-          if (typeof renderLeaderboard === 'function') renderLeaderboard();
-        } catch (err) {
-          console.warn('[BXH] Không cập nhật được điểm từ lời chúc:', err);
-        }
 
         renderGraffitiWall(includeLocalEntry ? undefined : [newEntry, ...getSavedGraffiti()]);
         if (typeof fireConfetti === 'function') fireConfetti('graffiti');
@@ -12284,12 +12373,7 @@ function initGraffitiWall() {
 
         showToast('✅ Đã ghim lên tường; đang đồng bộ lên máy chủ...');
         try {
-          const { error } = await client.from(SUPABASE_TABLE_KY).insert([{
-            name: newEntry.author,
-            message: newEntry.note,
-            signature_data: newEntry.drawing
-          }]);
-          if (error) throw error;
+          await insertGraffitiToSupabase(client, newEntry);
           await fetchGraffitiFromSupabase();
           showToast('☁️ Chữ ký và lời chúc đã ghim, đồng bộ lên máy chủ.');
         } catch (err) {
@@ -12305,12 +12389,7 @@ function initGraffitiWall() {
       }
 
       try {
-        const { error } = await client.from(SUPABASE_TABLE_KY).insert([{
-          name: newEntry.author,
-          message: newEntry.note,
-          signature_data: newEntry.drawing
-        }]);
-        if (error) throw error;
+        await insertGraffitiToSupabase(client, newEntry);
         finishSuccess(false);
         await fetchGraffitiFromSupabase();
         showToast('☁️ Chữ ký và lời chúc đã ghim lên tường.');
@@ -12872,16 +12951,16 @@ function initGraffitiWall() {
                   </div>
                 </div>
 
-                <!-- 5. Fan Cứng & Góp Ý -->
+                <!-- 5. Hòm Thư Góp Ý -->
                 <div class="p-3 rounded-xl bg-white/[0.03] border border-white/10 focus-within:border-cyan/50 transition-all space-y-1.5">
                   <label for="adminNavCommunity" class="text-xs font-bold text-slate-200 flex items-center justify-between">
-                    <span>5. Fan Cứng & Góp Ý <span class="text-cyan">(href="#community")</span></span>
-                    <span class="text-[10px] text-slate-400">🏆 Bảng Vàng</span>
+                    <span>5. Hòm Thư Góp Ý <span class="text-cyan">(href="#community")</span></span>
+                    <span class="text-[10px] text-slate-400">💌 Góp Ý</span>
                   </label>
-                  <input type="text" id="adminNavCommunity" placeholder="🏆 Fan Cứng & Góp Ý" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-cyan transition-colors" />
+                  <input type="text" id="adminNavCommunity" placeholder="💌 Hòm Thư Góp Ý" class="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-cyan transition-colors" />
                   <div class="text-[10px] text-slate-400 flex items-center justify-between">
-                    <span>Mặc định: 🏆 Fan Cứng & Góp Ý</span>
-                    <button type="button" onclick="setAdminNavQuick('adminNavCommunity', '🏆 Fan Cứng & Góp Ý')" class="text-cyan hover:underline">Gán nhanh</button>
+                    <span>Mặc định: 💌 Hòm Thư Góp Ý</span>
+                    <button type="button" onclick="setAdminNavQuick('adminNavCommunity', '💌 Hòm Thư Góp Ý')" class="text-cyan hover:underline">Gán nhanh</button>
                   </div>
                 </div>
 
@@ -12996,7 +13075,7 @@ function initGraffitiWall() {
               </label>
               
               <label class="p-3 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between cursor-pointer">
-                <span class="font-bold text-slate-200">🏆 Bảng Vàng & Hòm Thư Góp Ý</span>
+                <span class="font-bold text-slate-200">💌 Hòm Thư Góp Ý</span>
                 <input type="checkbox" checked onchange="toggleSection('community', this.checked)" class="w-4 h-4 accent-cyan" />
               </label>
               <label class="p-3 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between cursor-pointer">
@@ -13207,9 +13286,9 @@ function initGraffitiWall() {
               <div class="flex items-center justify-between">
                 <div>
                   <div class="font-bold text-white text-sm flex items-center gap-2">
-                    <span>⭐</span> <span>Hệ Số Nhân Điểm Cống Hiến (Score Multiplier)</span>
+                    <span>⭐</span> <span>Hệ Số Nhân Điểm Thưởng (Score Multiplier)</span>
                   </div>
-                  <div class="text-[11px] text-slate-400">Tăng tốc độ tích lũy điểm vào Bảng Vàng Fan Cứng trong các đợt sự kiện & tuần lễ thi đua</div>
+                  <div class="text-[11px] text-slate-400">Tăng tốc độ tích lũy điểm trong Mini-Game khi tổ chức các đợt sự kiện & tuần lễ thi đua</div>
                 </div>
                 <span id="gameMultiplierBadge" class="px-2.5 py-1 rounded-xl bg-accent-orange/20 border border-accent-orange/40 text-amber-300 font-mono font-bold text-xs">x1 (Mặc định)</span>
               </div>
@@ -14541,7 +14620,7 @@ function initGraffitiWall() {
       reader.readAsDataURL(file);
     }
 
-    function saveViralMediaForm() {
+    async function saveViralMediaForm() {
       if (!requireAdminAuth('lưu nội dung ấn phẩm')) return;
       const title = document.getElementById('viralFormTitle')?.value.trim();
       if (!title) {
@@ -14553,6 +14632,9 @@ function initGraffitiWall() {
       const id = document.getElementById('viralFormId')?.value.trim();
       const rank = parseInt(document.getElementById('viralFormRank')?.value, 10) || (items.length + 1);
 
+      const rawThumb = normalizeMediaImageUrl(document.getElementById('viralFormThumbnail')?.value) || 'assets/banner-song-of-ht.jpg';
+      const safeThumb = await convertUrlToBase64(rawThumb);
+
       const payload = {
         id: id || ('viral_' + Date.now()),
         rank: rank,
@@ -14562,7 +14644,7 @@ function initGraffitiWall() {
         badge: document.getElementById('viralFormBadge')?.value.trim() || `TOP ${rank}`,
         title: title,
         desc: document.getElementById('viralFormDesc')?.value.trim() || '',
-        thumbnail: normalizeMediaImageUrl(document.getElementById('viralFormThumbnail')?.value) || 'assets/banner-song-of-ht.jpg',
+        thumbnail: safeThumb,
         views: document.getElementById('viralFormViews')?.value.trim() || '0 View',
         likes: document.getElementById('viralFormLikes')?.value.trim() || '0 Thích',
         comments: document.getElementById('viralFormComments')?.value.trim() || '0 Bình Luận',
@@ -14619,7 +14701,7 @@ function initGraffitiWall() {
   "nav_departments": "3 Ban Chuyên Môn",
   "nav_humans": "Góc Của Sóng",
   "nav_graffiti": "Tường Ký Tên Lưu Bút",
-  "nav_community": "Fan Cứng & Góp Ý",
+  "nav_community": "💌 Hòm Thư Góp Ý",
   "nav_footer": "Liên Hệ",
   "nav_about": "Về Sóng",
   "nav_portfolio": "Sản Phẩm Media",
@@ -14928,7 +15010,6 @@ function initGraffitiWall() {
       localStorage.setItem(STORAGE_KEY_ADMIN, 'false');
       renderPortfolio();
       renderMembers();
-      renderLeaderboard();
       if (typeof showToast === 'function') {
         showToast('✅ Đã lưu và thoát chế độ chỉnh sửa thành công!');
       }
@@ -14953,21 +15034,14 @@ function initGraffitiWall() {
     // Expose helpers globally
     window.exitAdminEditMode = exitAdminEditMode;
     window.toggleEditOutlineView = toggleEditOutlineView;
-    window.adminDeleteLeaderboardEntry = adminDeleteLeaderboardEntry;
-    window.adminEditLeaderboardEntry = adminEditLeaderboardEntry;
     window.submitMaintenanceUnlock = submitMaintenanceUnlock;
     window.emergencyUnlockMaintenance = emergencyUnlockMaintenance;
-    window.syncLiveScoreToLeaderboard = syncLiveScoreToLeaderboard;
-    window.promptChangeLeaderboardNickname = promptChangeLeaderboardNickname;
-    window.updateLeaderboardLiveScore = updateLeaderboardLiveScore;
     window.fetchSuggestionsFromSupabase = fetchSuggestionsFromSupabase;
     window.fetchViralMediaFromSupabase = fetchViralMediaFromSupabase;
     window.fetchSiteSettingsFromSupabase = fetchSiteSettingsFromSupabase;
     window.initViralMediaRealtime = initViralMediaRealtime;
     window.initSiteSettingsRealtime = initSiteSettingsRealtime;
     window.initSuggestionsRealtime = initSuggestionsRealtime;
-    window.calculateUserContributionScore = calculateUserContributionScore;
-    window.renderLeaderboard = renderLeaderboard;
 
     window.openAdminMegaModal = openAdminMegaModal;
     window.closeAdminMegaModal = closeAdminMegaModal;
@@ -15016,521 +15090,6 @@ function initGraffitiWall() {
           triggerWaterRipple(e.clientX, e.clientY);
         }
       });
-    }
-
-    /* =====================================================================
-     * 3. FAN LEADERBOARD (BẢNG XẾP HẠNG FAN CỨNG SÓNG OF HT)
-     * ===================================================================== */
-    const STORAGE_KEY_LEADERBOARD = 'song_of_ht_fan_leaderboard';
-
-    const DEFAULT_LEADERBOARD_ENTRIES = [
-  {
-    "id": "user_1793550135720",
-    "name": "Học Sinh THPT Hà Trung",
-    "score": 7547,
-    "title": "🌊 Thành Viên Tích Cực",
-    "badge": "⭐"
-  }
-];
-
-    function normalizeLeaderboardName(name) {
-      return String(name || '')
-        .normalize('NFC')
-        .trim()
-        .replace(/\s+/g, ' ')
-        .toLocaleLowerCase('vi-VN');
-    }
-
-    function dedupeLeaderboardEntries(entries) {
-      const byName = new Map();
-      (Array.isArray(entries) ? entries : []).forEach(entry => {
-        const displayName = String(entry?.name || '').trim().replace(/\s+/g, ' ');
-        const key = normalizeLeaderboardName(displayName);
-        if (!key) return;
-
-        const score = Math.max(0, Number(entry.score) || 0);
-        const existing = byName.get(key);
-        if (!existing) {
-          byName.set(key, { ...entry, name: displayName, score });
-          return;
-        }
-
-        const keepName = existing.name;
-        if (score > (Number(existing.score) || 0)) {
-          byName.set(key, { ...existing, ...entry, name: keepName, score });
-        }
-      });
-      return Array.from(byName.values()).sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
-    }
-
-    function calculateUserContributionScore() {
-      const hearts = parseInt(localStorage.getItem('song_of_ht_user_hearts'), 10) || 0;
-      const notes = parseInt(localStorage.getItem('song_of_ht_user_notes'), 10) || 0;
-      const surfHigh = parseInt(localStorage.getItem('song_of_ht_surf_highscore'), 10) || 0;
-      const userSurf = parseInt(localStorage.getItem('song_of_ht_user_surf'), 10) || 0;
-      const basePoints = localStorage.getItem('song_of_ht_user_nickname') ? 150 : 0;
-      // Cộng dồn toàn bộ điểm cống hiến từ lượt chơi game tích lũy userSurf kết hợp kỷ lục surfHigh
-      const total = basePoints + (hearts * 5) + (notes * 50) + userSurf + (surfHigh * 2);
-      return { total, hearts, notes, surfScore: Math.max(surfHigh, userSurf) };
-    }
-
-    function updateLeaderboardLiveScore() {
-      const stats = calculateUserContributionScore();
-      const pointsEl = document.getElementById('userLivePoints');
-      const heartsEl = document.getElementById('userStatsHearts');
-      const notesEl = document.getElementById('userStatsNotes');
-      const surfEl = document.getElementById('userStatsSurf');
-
-      if (pointsEl) pointsEl.textContent = stats.total.toLocaleString('vi-VN');
-      if (heartsEl) heartsEl.textContent = stats.hearts;
-      if (notesEl) notesEl.textContent = stats.notes;
-      if (surfEl) surfEl.textContent = stats.surfScore;
-    }
-
-    function getSavedLeaderboard() {
-      const raw = localStorage.getItem(STORAGE_KEY_LEADERBOARD);
-      if (!raw) return dedupeLeaderboardEntries(DEFAULT_LEADERBOARD_ENTRIES);
-      try {
-        return dedupeLeaderboardEntries(JSON.parse(raw));
-      } catch (e) {
-        return dedupeLeaderboardEntries(DEFAULT_LEADERBOARD_ENTRIES);
-      }
-    }
-
-    function clearLegacyLeaderboardPlaceholder() {
-      const placeholder = 'Bạn (Fan Cứng HT)';
-      if (localStorage.getItem('song_of_ht_user_nickname') !== placeholder) return;
-
-      localStorage.removeItem('song_of_ht_user_nickname');
-      const entries = getSavedLeaderboard();
-      const cleaned = Array.isArray(entries)
-        ? entries.filter(entry => String(entry?.name || '').trim().toLowerCase() !== placeholder.toLowerCase())
-        : [];
-      localStorage.setItem(STORAGE_KEY_LEADERBOARD, JSON.stringify(cleaned));
-    }
-
-    let bxhSyncTimer = null;
-
-    async function fetchLeaderboardFromSupabase() {
-      const client = getSupabase();
-      if (!client) return;
-
-      try {
-        const { data, error } = await client
-          .from(SUPABASE_TABLE_BXH)
-          .select('*')
-          .order('score', { ascending: false })
-          .limit(20);
-
-        if (error) {
-          console.warn('[Supabase bxh] Lỗi truy vấn bảng bxh:', error);
-          return;
-        }
-
-        if (Array.isArray(data) && data.length > 0) {
-          const validRows = data.filter(row => String(row?.name || '').trim().toLowerCase() !== 'bạn (fan cứng ht)');
-          if (validRows.length === 0) return;
-          const cloudEntries = dedupeLeaderboardEntries(validRows.map((row, idx) => ({
-            id: row.id || ('bxh_' + idx),
-            name: row.name || 'Học sinh Hà Trung',
-            score: Number(row.score) || 0,
-            isCloud: true
-          }))).map((entry, idx) => {
-            let medal = '⭐';
-            if (idx === 0) medal = '🥇';
-            else if (idx === 1) medal = '🥈';
-            else if (idx === 2) medal = '🥉';
-
-            return {
-              ...entry,
-              badge: medal,
-              title: idx < 3 ? '🏆 Thủ Lĩnh Sóng' : '🌊 Thành Viên Tích Cực',
-              isCloud: true
-            };
-          });
-
-          localStorage.setItem(STORAGE_KEY_LEADERBOARD, JSON.stringify(cloudEntries));
-          renderLeaderboard(cloudEntries);
-        }
-      } catch (err) {
-        console.warn('[Supabase bxh] Ngoại lệ khi tải BXH:', err);
-      }
-    }
-
-    function initLeaderboardRealtime() {
-      const client = getSupabase();
-      if (!client || typeof client.channel !== 'function') return;
-      try {
-        client
-          .channel('realtime:bxh')
-          .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLE_BXH }, () => {
-            fetchLeaderboardFromSupabase();
-          })
-          .subscribe();
-      } catch (err) {
-        console.warn('[Supabase bxh] Lỗi realtime bxh:', err);
-      }
-    }
-
-    function renderLeaderboard(customEntries) {
-      clearLegacyLeaderboardPlaceholder();
-      const listContainer = document.getElementById('leaderboardEntriesList');
-      if (!listContainer) return;
-      const entries = (customEntries && Array.isArray(customEntries)) ? customEntries : getSavedLeaderboard();
-
-      // Check registered user status
-      const savedUserNick = localStorage.getItem('song_of_ht_user_nickname');
-      const greetingBox = document.getElementById('leaderboardUserGreeting');
-      const registerForm = document.getElementById('leaderboardRegisterForm');
-      const nameDisplay = document.getElementById('registeredUserDisplayName');
-
-      if (savedUserNick) {
-        if (greetingBox) greetingBox.classList.remove('hidden');
-        if (registerForm) registerForm.classList.add('hidden');
-        if (nameDisplay) nameDisplay.textContent = savedUserNick;
-      } else {
-        if (greetingBox) greetingBox.classList.add('hidden');
-        if (registerForm) registerForm.classList.remove('hidden');
-      }
-
-      listContainer.innerHTML = '';
-
-      // KHI ADMIN ĐANG BẬT: Hiển thị toàn bộ danh sách để Admin dễ dàng quản lý / dọn dẹp
-      // KHI KHÁCH XEM: Giới hạn cố định Top 5 người dẫn đầu
-      const displayEntries = isAdminActive ? entries : entries.slice(0, 5);
-
-      if (isAdminActive) {
-        const adminBadge = document.createElement('div');
-        adminBadge.className = 'p-2 px-3 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-[11px] font-bold text-cyan-300 flex items-center justify-between gap-2 mb-2 animate-fade-in';
-        adminBadge.innerHTML = `
-          <span class="flex items-center gap-1.5"><span>🛠️</span> <span>Chế độ Quản trị BXH: Đang hiển thị toàn bộ ${entries.length} thành viên</span></span>
-          <span class="text-[10px] text-amber-300 bg-amber-500/20 px-2 py-0.5 rounded-full uppercase font-black">Admin Mode</span>
-        `;
-        listContainer.appendChild(adminBadge);
-      }
-
-      displayEntries.forEach((entry, idx) => {
-        let medal = entry.badge || '⭐';
-        let bgStyle = 'bg-white/5 border-white/10';
-        let glow = '';
-
-        if (idx === 0) {
-          medal = '🥇';
-          bgStyle = 'bg-gradient-to-r from-amber-500/20 via-yellow-500/10 to-transparent border-amber-400/40 text-amber-200';
-          glow = 'shadow-[0_0_15px_rgba(251,191,36,0.15)]';
-        } else if (idx === 1) {
-          medal = '🥈';
-          bgStyle = 'bg-gradient-to-r from-slate-400/20 via-slate-500/10 to-transparent border-slate-300/40 text-slate-200';
-        } else if (idx === 2) {
-          medal = '🥉';
-          bgStyle = 'bg-gradient-to-r from-amber-700/20 via-orange-800/10 to-transparent border-amber-600/40 text-amber-300';
-        }
-
-        const isCurrentRegisteredUser = savedUserNick && entry.name.toLowerCase() === savedUserNick.toLowerCase();
-        const userHighlight = isCurrentRegisteredUser ? 'ring-2 ring-cyan/60' : '';
-
-        const row = document.createElement('div');
-        row.className = `p-3 sm:p-3.5 rounded-2xl border ${bgStyle} ${glow} ${userHighlight} flex items-center justify-between gap-3 transition-all hover:scale-[1.01]`;
-        row.innerHTML = `
-          <div class="flex items-center gap-3 min-w-0">
-            <span class="text-xl sm:text-2xl shrink-0">${medal}</span>
-            <div class="min-w-0">
-              <div class="text-xs sm:text-sm font-bold text-white truncate flex items-center gap-1.5">
-                <span>${entry.name}</span>
-                ${isCurrentRegisteredUser ? '<span class="text-[10px] text-cyan font-black uppercase px-1.5 py-0.2 rounded bg-cyan/20">Bạn</span>' : ''}
-              </div>
-              <div class="text-[11px] text-cyan-300/80 truncate">${entry.title || 'Thành Viên Tích Cực'}</div>
-            </div>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <div class="text-right shrink-0">
-              <div class="text-xs sm:text-sm font-black text-accent-gold">${entry.score.toLocaleString('vi-VN')} <span class="text-[10px] text-slate-400 font-normal">pts</span></div>
-              <div class="text-[10px] text-slate-400">Hạng #${idx + 1}</div>
-            </div>
-            <!-- Nút Thao Tác Quản Trị: Sửa & Xóa (Chỉ hiển thị khi Admin Mode đang bật) -->
-            ${isAdminActive ? `
-              <div class="flex items-center gap-1.5 ml-1 shrink-0">
-                <button type="button" onclick="adminEditLeaderboardEntry('${entry.id}')" class="p-1.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/40 text-amber-300 hover:text-white text-xs font-bold transition-all cursor-pointer shadow-sm flex items-center gap-1" title="Chỉnh sửa tên, lớp hoặc số điểm">
-                  <span>✏️</span> <span class="hidden sm:inline text-[11px]">Sửa</span>
-                </button>
-                <button type="button" onclick="adminDeleteLeaderboardEntry('${entry.id}', '${entry.name}')" class="p-1.5 px-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 hover:text-white text-xs font-bold transition-all cursor-pointer shadow-sm flex items-center gap-1" title="Xóa tài khoản/tên phá phách này">
-                  <span>🗑️</span> <span class="hidden sm:inline text-[11px]">Xóa</span>
-                </button>
-              </div>
-            ` : ''}
-          </div>
-        `;
-        listContainer.appendChild(row);
-      });
-
-      // Hiển thị dòng thông báo vị trí riêng biệt nếu người dùng nằm ngoài Top 5 (chỉ khi không ở Admin Mode)
-      let outsideBadge = document.getElementById('leaderboardOutsideTop5Badge');
-      if (savedUserNick && !isAdminActive) {
-        const userIndex = entries.findIndex(e => e.name.toLowerCase() === savedUserNick.toLowerCase());
-        if (userIndex >= 5) {
-          const userEntry = entries[userIndex];
-          if (!outsideBadge) {
-            outsideBadge = document.createElement('div');
-            outsideBadge.id = 'leaderboardOutsideTop5Badge';
-            listContainer.parentNode.appendChild(outsideBadge);
-          }
-          outsideBadge.className = 'mt-3.5 p-3 sm:p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-400/30 flex items-center justify-between gap-3 text-cyan-200 text-xs shadow-md animate-fade-in';
-          outsideBadge.innerHTML = `
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="text-xl shrink-0">📍</span>
-              <div class="truncate text-white">
-                Bạn đang ở hạng <strong class="text-cyan font-black text-sm">#${userIndex + 1}</strong> trên bảng xếp hạng với <strong class="text-accent-gold font-black">${userEntry.score.toLocaleString('vi-VN')} điểm</strong>
-              </div>
-            </div>
-            <span class="text-[10px] text-cyan-300 bg-cyan-500/20 border border-cyan-400/40 px-2 py-0.5 rounded-full uppercase font-black shrink-0">Vị trí của bạn</span>
-          `;
-          outsideBadge.style.display = '';
-        } else {
-          if (outsideBadge) outsideBadge.style.display = 'none';
-        }
-      } else {
-        if (outsideBadge) outsideBadge.style.display = 'none';
-      }
-
-      updateLeaderboardLiveScore();
-    }
-
-    function registerToLeaderboard() {
-      const input = document.getElementById('leaderboardNicknameInput');
-      if (!input) return;
-      const nickname = input.value.trim();
-
-      if (!nickname) {
-        alert('Vui lòng nhập họ tên hoặc biệt danh của bạn!');
-        input.focus();
-        return;
-      }
-
-      // Check badwords
-      if (typeof censorText === 'function') {
-        const censored = censorText(nickname);
-        if (censored.includes('***')) {
-          alert('Tên của bạn chứa từ ngữ không phù hợp. Vui lòng chọn tên khác!');
-          return;
-        }
-      }
-
-      // Save nickname to localStorage (One-time registration)
-      localStorage.setItem('song_of_ht_user_nickname', nickname);
-
-      const stats = calculateUserContributionScore();
-      let entries = getSavedLeaderboard();
-
-      // Check if already in list
-      const nicknameKey = normalizeLeaderboardName(nickname);
-      const existingIdx = entries.findIndex(e => normalizeLeaderboardName(e.name) === nicknameKey);
-      if (existingIdx !== -1) {
-        entries[existingIdx].name = nickname;
-        entries[existingIdx].score = Math.max(entries[existingIdx].score, stats.total);
-      } else {
-        entries.push({
-          id: 'user_' + Date.now(),
-          name: nickname,
-          score: stats.total,
-          title: '🌊 Thành Viên Tích Cực',
-          badge: '⭐'
-        });
-      }
-
-      entries = dedupeLeaderboardEntries(entries);
-      localStorage.setItem(STORAGE_KEY_LEADERBOARD, JSON.stringify(entries));
-
-      renderLeaderboard();
-      syncLiveScoreToLeaderboard();
-
-      if (typeof fireConfetti === 'function') fireConfetti('leaderboard');
-      if (typeof showToast === 'function') {
-        showToast(`🎉 Chúc mừng ${nickname}! Bạn đã ghi danh thành công. Điểm số từ nay sẽ tự động tích lũy!`);
-      }
-    }
-
-    // Đổi tên hiển thị trên Bảng Vàng Fan Cứng
-    function promptChangeLeaderboardNickname() {
-      const current = localStorage.getItem('song_of_ht_user_nickname') || 'Bạn (Fan Cứng HT)';
-      const newNick = prompt('Nhập Họ và Tên / Lớp mới của bạn để ghi danh trên Bảng Vàng:', current);
-      if (!newNick || !newNick.trim()) return;
-      const trimmed = newNick.trim().slice(0, 24);
-      if (typeof censorText === 'function') {
-        const censored = censorText(trimmed);
-        if (censored.includes('***')) {
-          alert('Tên của bạn chứa từ ngữ không phù hợp. Vui lòng chọn tên khác!');
-          return;
-        }
-      }
-      let entries = getSavedLeaderboard();
-      const existingIdx = entries.findIndex(e => e.name.toLowerCase() === current.toLowerCase());
-      if (existingIdx !== -1) {
-        entries[existingIdx].name = trimmed;
-      }
-      localStorage.setItem('song_of_ht_user_nickname', trimmed);
-      localStorage.setItem(STORAGE_KEY_LEADERBOARD, JSON.stringify(entries));
-      const nameEl = document.getElementById('registeredUserDisplayName');
-      if (nameEl) nameEl.textContent = trimmed;
-      if (typeof syncLiveScoreToLeaderboard === 'function') syncLiveScoreToLeaderboard();
-      if (typeof showToast === 'function') showToast(`Đã cập nhật tên thành: ${trimmed}!`);
-    }
-
-    // Tự động đồng bộ điểm real-time vào BXH Fan Cứng
-    function syncLiveScoreToLeaderboard() {
-      clearLegacyLeaderboardPlaceholder();
-      const savedUserNick = (localStorage.getItem('song_of_ht_user_nickname') || '').trim();
-      const greeting = document.getElementById('leaderboardUserGreeting');
-      const form = document.getElementById('leaderboardRegisterForm');
-      const nameEl = document.getElementById('registeredUserDisplayName');
-      if (!savedUserNick) {
-        if (greeting) greeting.classList.add('hidden');
-        if (form) form.classList.remove('hidden');
-        return;
-      }
-      if (greeting && form && nameEl) {
-        nameEl.textContent = savedUserNick;
-        greeting.classList.remove('hidden');
-        form.classList.add('hidden');
-      }
-
-      const stats = calculateUserContributionScore();
-      let entries = getSavedLeaderboard();
-
-      const savedNickKey = normalizeLeaderboardName(savedUserNick);
-      const existingIdx = entries.findIndex(e => normalizeLeaderboardName(e.name) === savedNickKey);
-      if (existingIdx !== -1) {
-        entries[existingIdx].name = savedUserNick;
-        entries[existingIdx].score = Math.max(Number(entries[existingIdx].score) || 0, stats.total);
-      } else {
-        entries.push({
-          id: 'user_' + Date.now(),
-          name: savedUserNick,
-          score: stats.total,
-          title: 'Chiến Binh Sóng Of HT',
-          badge: '⭐',
-          date: 'Hôm nay'
-        });
-      }
-
-      entries = dedupeLeaderboardEntries(entries);
-      localStorage.setItem(STORAGE_KEY_LEADERBOARD, JSON.stringify(entries));
-      if (typeof updateLeaderboardLiveScore === 'function') updateLeaderboardLiveScore();
-      if (typeof renderLeaderboard === 'function') renderLeaderboard();
-
-      // Đồng bộ điểm người dùng lên bảng bxh trên Supabase
-      if (bxhSyncTimer) clearTimeout(bxhSyncTimer);
-      bxhSyncTimer = setTimeout(async () => {
-        const client = getSupabase();
-        if (!client || !savedUserNick) return;
-        try {
-          const { data, error: lookupError } = await client
-            .from(SUPABASE_TABLE_BXH)
-            .select('id, name, score')
-            .order('score', { ascending: false })
-            .limit(1000);
-          if (lookupError) throw lookupError;
-
-          const sameNameRows = (Array.isArray(data) ? data : [])
-            .filter(row => normalizeLeaderboardName(row.name) === savedNickKey);
-          if (sameNameRows.length > 0) {
-            const primaryRow = sameNameRows.reduce((best, row) =>
-              (Number(row.score) || 0) > (Number(best.score) || 0) ? row : best
-            );
-            const mergedScore = Math.max(stats.total, ...sameNameRows.map(row => Number(row.score) || 0));
-            if (mergedScore > (Number(primaryRow.score) || 0)) {
-              const { error: updateError } = await client
-                .from(SUPABASE_TABLE_BXH)
-                .update({ score: mergedScore, name: savedUserNick })
-                .eq('id', primaryRow.id);
-              if (updateError) throw updateError;
-            }
-
-            const duplicateIds = sameNameRows
-              .filter(row => String(row.id) !== String(primaryRow.id))
-              .map(row => row.id);
-            if (duplicateIds.length > 0) {
-              const { error: duplicateDeleteError } = await client
-                .from(SUPABASE_TABLE_BXH)
-                .delete()
-                .in('id', duplicateIds);
-              if (duplicateDeleteError) {
-                console.warn('[Supabase bxh] Đã gộp điểm nhưng chưa xóa được các dòng trùng:', duplicateDeleteError);
-              }
-            }
-          } else {
-            const { error: insertError } = await client
-              .from(SUPABASE_TABLE_BXH)
-              .insert([{ name: savedUserNick, score: stats.total }]);
-            if (insertError) throw insertError;
-          }
-          await fetchLeaderboardFromSupabase();
-        } catch (e) {
-          console.warn('[Supabase bxh] Không đồng bộ được tên/điểm BXH:', e);
-          if (typeof showToast === 'function') {
-            showToast('⚠️ BXH đang lưu trên thiết bị này nhưng chưa đồng bộ lên máy chủ. Kiểm tra schema/quyền ghi Supabase.');
-          }
-        }
-      }, 1500);
-    }
-
-    // Admin Delete Leaderboard Entry (Quyền Xóa Tên Phá Phách)
-    // Admin Edit Leaderboard Entry (Quyền Sửa Tên / Lớp / Điểm)
-    function adminEditLeaderboardEntry(id) {
-      let entries = getSavedLeaderboard();
-      const entryIndex = entries.findIndex(e => e.id === id);
-      if (entryIndex === -1) return;
-
-      const current = entries[entryIndex];
-      const newName = prompt('Nhập Họ và Tên / Lớp mới:', current.name);
-      if (newName === null) return;
-      const cleanName = newName.trim();
-      if (!cleanName) {
-        alert('Tên không được để trống!');
-        return;
-      }
-
-      const newTitle = prompt('Nhập danh hiệu / ban phụ trách:', current.title || 'Thành Viên Tích Cực');
-      if (newTitle === null) return;
-
-      const newScoreStr = prompt('Nhập số điểm cống hiến:', current.score);
-      if (newScoreStr === null) return;
-      const newScore = parseInt(newScoreStr, 10);
-      if (isNaN(newScore) || newScore < 0) {
-        alert('Điểm số phải là số nguyên dương hợp lệ!');
-        return;
-      }
-
-      entries[entryIndex].name = cleanName;
-      entries[entryIndex].title = newTitle.trim() || 'Thành Viên Tích Cực';
-      entries[entryIndex].score = newScore;
-
-      // Sắp xếp lại bảng xếp hạng theo điểm số giảm dần
-      entries.sort((a, b) => b.score - a.score);
-
-      localStorage.setItem(STORAGE_KEY_LEADERBOARD, JSON.stringify(entries));
-      renderLeaderboard();
-
-      if (typeof showToast === 'function') {
-        showToast(`✏️ Đã cập nhật thành công thành viên "${cleanName}" trên BXH!`);
-      }
-    }
-
-    function adminDeleteLeaderboardEntry(id, name) {
-      if (!confirm(`Bạn có chắc muốn xóa "${name}" khỏi Bảng Xếp Hạng Fan Cứng không?`)) return;
-      let entries = getSavedLeaderboard();
-      entries = entries.filter(e => e.id !== id);
-      localStorage.setItem(STORAGE_KEY_LEADERBOARD, JSON.stringify(entries));
-
-      // If it was the current user, reset registration so they can re-register properly
-      const savedNick = localStorage.getItem('song_of_ht_user_nickname');
-      if (savedNick && savedNick.toLowerCase() === name.toLowerCase()) {
-        localStorage.removeItem('song_of_ht_user_nickname');
-      }
-
-      renderLeaderboard();
-      if (typeof showToast === 'function') {
-        showToast(`🗑️ Đã xóa "${name}" khỏi Bảng Xếp Hạng thành công!`);
-      }
     }
 
     /* =====================================================================
@@ -15899,13 +15458,11 @@ function initGraffitiWall() {
     }
 
     // Expose helpers globally
-                window.registerToLeaderboard = registerToLeaderboard;
     window.handleSuggestionSubmit = handleSuggestionSubmit;
     window.openAdminSuggestionsModal = openAdminSuggestionsModal;
     window.closeAdminSuggestionsModal = closeAdminSuggestionsModal;
     window.deleteSuggestion = deleteSuggestion;
     window.clearAllSuggestions = clearAllSuggestions;
-    window.updateLeaderboardLiveScore = updateLeaderboardLiveScore;
   </script>
   <!-- =================================================================== -->
   <!-- [SCRIPT ÉP BUỘC CUỘN MƯỢT TỚI KHU VỰC TUYỂN QUÂN]                   -->
